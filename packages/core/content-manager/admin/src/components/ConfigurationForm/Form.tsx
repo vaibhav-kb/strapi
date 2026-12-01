@@ -10,7 +10,7 @@ import {
 } from '@strapi/admin/strapi-admin';
 import { Button, Divider, Flex, Grid, Main, Typography } from '@strapi/design-system';
 import { generateNKeysBetween } from 'fractional-indexing';
-import pipe from 'lodash/fp/pipe';
+import flow from 'lodash/flow';
 import { useIntl } from 'react-intl';
 
 import { ATTRIBUTE_TYPES_THAT_CANNOT_BE_MAIN_FIELD } from '../../constants/attributes';
@@ -69,7 +69,7 @@ const ConfigurationForm = ({
   const { formatMessage } = useIntl();
 
   const initialValues: ConfigurationFormData = React.useMemo(() => {
-    const transformations = pipe(
+    const transformations = flow(
       flattenPanels,
       replaceMainFieldWithNameOnly,
       extractMetadata,
@@ -79,12 +79,15 @@ const ConfigurationForm = ({
 
     return {
       layout: transformations(layout),
-      settings,
+      settings: {
+        ...settings,
+        relationOpenMode: settings.relationOpenMode ?? 'modal',
+      },
     };
   }, [layout, settings]);
 
   return (
-    <Layouts.Root>
+    <>
       <Main>
         <Form initialValues={initialValues} onSubmit={onSubmit} method="PUT">
           <Header name={settings.displayName ?? ''} />
@@ -107,8 +110,8 @@ const ConfigurationForm = ({
                   defaultMessage: 'Settings',
                 })}
               </Typography>
-              <Grid.Root>
-                <Grid.Item col={6} s={12} direction="column" alignItems="stretch">
+              <Grid.Root gap={4}>
+                <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
                   <InputRenderer
                     type="enumeration"
                     label={formatMessage({
@@ -145,38 +148,72 @@ const ConfigurationForm = ({
                     }, [])}
                   />
                 </Grid.Item>
-                <Grid.Item
-                  paddingTop={6}
-                  paddingBottom={6}
-                  col={12}
-                  s={12}
-                  direction="column"
-                  alignItems="stretch"
-                >
-                  <Divider />
-                </Grid.Item>
-                <Grid.Item col={12} s={12} direction="column" alignItems="stretch">
-                  <Typography variant="delta" tag="h3">
-                    {formatMessage({
-                      id: getTranslation('containers.SettingPage.view'),
-                      defaultMessage: 'View',
+                <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
+                  <InputRenderer
+                    type="enumeration"
+                    label={formatMessage({
+                      id: getTranslation('containers.SettingPage.editSettings.relationOpenMode'),
+                      defaultMessage: 'Relation open behavior',
                     })}
-                  </Typography>
-                </Grid.Item>
-                <Grid.Item col={12} s={12} direction="column" alignItems="stretch">
-                  <Fields
-                    attributes={attributes}
-                    components={components}
-                    fieldSizes={fieldSizes}
-                    metadatas={metadatas}
+                    hint={formatMessage({
+                      id: getTranslation(
+                        'containers.SettingPage.editSettings.relationOpenMode.description'
+                      ),
+                      defaultMessage: 'Choose how relation entries open when clicked',
+                    })}
+                    name="settings.relationOpenMode"
+                    options={[
+                      {
+                        label: formatMessage({
+                          id: getTranslation(
+                            'containers.SettingPage.editSettings.relationOpenMode.modal'
+                          ),
+                          defaultMessage: 'Modal (default)',
+                        }),
+                        value: 'modal',
+                      },
+                      {
+                        label: formatMessage({
+                          id: getTranslation(
+                            'containers.SettingPage.editSettings.relationOpenMode.page'
+                          ),
+                          defaultMessage: 'Navigate to page',
+                        }),
+                        value: 'page',
+                      },
+                      {
+                        label: formatMessage({
+                          id: getTranslation(
+                            'containers.SettingPage.editSettings.relationOpenMode.newTab'
+                          ),
+                          defaultMessage: 'Open in new tab',
+                        }),
+                        value: 'newTab',
+                      },
+                    ]}
                   />
                 </Grid.Item>
               </Grid.Root>
+              <Divider />
+              <Flex direction="column" alignItems="stretch" gap={2}>
+                <Typography variant="delta" tag="h3">
+                  {formatMessage({
+                    id: getTranslation('containers.SettingPage.view'),
+                    defaultMessage: 'View',
+                  })}
+                </Typography>
+                <Fields
+                  attributes={attributes}
+                  components={components}
+                  fieldSizes={fieldSizes}
+                  metadatas={metadatas}
+                />
+              </Flex>
             </Flex>
           </Layouts.Content>
         </Form>
       </Main>
-    </Layouts.Root>
+    </>
   );
 };
 
@@ -227,8 +264,8 @@ const extractMetadata = (
  */
 const addTmpSpaceToLayout = (
   layout: ReturnType<typeof extractMetadata>
-): Array<ConfigurationFormData['layout'][number]['children']> => [
-  ...layout.map((row) => {
+): Array<ConfigurationFormData['layout'][number]['children']> =>
+  layout.map((row) => {
     const totalSpaceTaken = row.reduce((acc, field) => acc + field.size, 0);
 
     if (totalSpaceTaken < 12) {
@@ -243,8 +280,7 @@ const addTmpSpaceToLayout = (
     }
 
     return row;
-  }),
-];
+  });
 
 /**
  * @internal

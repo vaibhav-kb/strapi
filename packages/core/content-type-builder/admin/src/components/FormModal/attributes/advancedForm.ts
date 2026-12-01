@@ -5,6 +5,55 @@ import { attributeOptions } from './attributeOptions';
 
 type DataType = 'biginteger' | 'string' | 'integer' | 'float' | 'decimal';
 
+type AdvancedFormOptions = {
+  strictRelations?: boolean;
+};
+
+const relationalRequiredOption = ({ strictRelations }: AdvancedFormOptions = {}) => {
+  if (strictRelations) {
+    return attributeOptions.required;
+  }
+
+  return {
+    ...attributeOptions.required,
+    disabled: true,
+    description: {
+      id: getTrad('form.attribute.item.requiredField.strictRelations.description'),
+      defaultMessage: 'Not enforced until documents.strictRelations is true in config/api',
+    },
+    tooltip: {
+      id: getTrad('form.attribute.item.requiredField.strictRelations'),
+      defaultMessage:
+        'The API only enforces Required on this field when documents.strictRelations is set to true in config/api. Set it, then restart the server. Once enabled, saving or publishing an entry with this field empty is rejected, even if it was accepted before.',
+    },
+  };
+};
+
+const conditionSection = {
+  sectionTitle: {
+    id: getTrad('form.attribute.condition.title'),
+    defaultMessage: 'Condition',
+  },
+  intlLabel: {
+    id: getTrad('form.attribute.condition.description'),
+    defaultMessage:
+      'Toggle field settings depending on the value of another boolean or enumeration field.',
+  },
+  items: [
+    {
+      name: 'conditions',
+      type: 'condition-form',
+      intlLabel: {
+        id: getTrad('form.attribute.condition.label'),
+        defaultMessage: 'Conditions',
+      },
+      validations: {
+        required: true,
+      },
+    },
+  ],
+};
+
 export const advancedForm = {
   blocks() {
     return {
@@ -16,6 +65,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -60,6 +110,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -97,6 +148,7 @@ export const advancedForm = {
               maxComponentsAttribute,
             ],
           },
+          conditionSection,
         ],
       };
     }
@@ -110,6 +162,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -136,6 +189,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.unique, attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -149,6 +203,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.max, attributeOptions.min],
         },
+        conditionSection,
       ],
     };
   },
@@ -164,7 +219,6 @@ export const advancedForm = {
             },
           ],
         },
-
         {
           sectionTitle: {
             id: 'global.settings',
@@ -178,6 +232,7 @@ export const advancedForm = {
             attributeOptions.private,
           ],
         },
+        conditionSection,
       ],
     };
   },
@@ -234,7 +289,6 @@ export const advancedForm = {
             },
           ],
         },
-
         {
           sectionTitle: {
             id: 'global.settings',
@@ -242,6 +296,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -255,6 +310,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -284,6 +340,7 @@ export const advancedForm = {
           },
           items: [attributeOptions.required, attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -321,6 +378,7 @@ export const advancedForm = {
             attributeOptions.private,
           ],
         },
+        conditionSection,
       ],
     };
   },
@@ -328,7 +386,6 @@ export const advancedForm = {
     return {
       sections: [
         { sectionTitle: null, items: [attributeOptions.default] },
-
         {
           sectionTitle: {
             id: 'global.settings',
@@ -341,10 +398,11 @@ export const advancedForm = {
             attributeOptions.private,
           ],
         },
+        conditionSection,
       ],
     };
   },
-  relation() {
+  relation(_data: unknown, _step: string, options?: AdvancedFormOptions) {
     return {
       sections: [
         {
@@ -352,8 +410,9 @@ export const advancedForm = {
             id: 'global.settings',
             defaultMessage: 'Settings',
           },
-          items: [attributeOptions.private],
+          items: [relationalRequiredOption(options), attributeOptions.private],
         },
+        conditionSection,
       ],
     };
   },
@@ -373,6 +432,7 @@ export const advancedForm = {
             attributeOptions.private,
           ],
         },
+        conditionSection,
       ],
     };
   },
@@ -380,7 +440,6 @@ export const advancedForm = {
     return {
       sections: [
         { sectionTitle: null, items: [attributeOptions.default, attributeOptions.regex] },
-
         {
           sectionTitle: {
             id: 'global.settings',
@@ -394,6 +453,7 @@ export const advancedForm = {
             attributeOptions.private,
           ],
         },
+        conditionSection,
       ],
     };
   },
@@ -406,7 +466,6 @@ export const advancedForm = {
             { ...attributeOptions.default, disabled: Boolean(data.targetField), type: 'text' },
           ],
         },
-
         {
           sectionTitle: {
             id: 'global.settings',
@@ -420,6 +479,7 @@ export const advancedForm = {
             attributeOptions.regex,
           ],
         },
+        conditionSection,
       ],
     };
   },

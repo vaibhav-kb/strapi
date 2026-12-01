@@ -1,4 +1,4 @@
-import { prop } from 'lodash/fp';
+import { get } from 'lodash';
 import type Koa from 'koa';
 import { contentTypes as contentTypeUtils } from '@strapi/utils';
 import type { Core, Struct } from '@strapi/types';
@@ -12,7 +12,19 @@ const isSingleType = (
   contentType: Struct.ContentTypeSchema
 ): contentType is Struct.SingleTypeSchema => contentTypeUtils.isSingleType(contentType);
 
-const getAuthFromKoaContext = (ctx: Koa.Context) => prop('state.auth', ctx) ?? {};
+const getAuthFromKoaContext = (ctx: Koa.Context) => get(ctx, 'state.auth') ?? {};
+
+/** Build options for contentAPI.sanitize/validate from the request context (auth, route, strictParams). */
+const getContentAPIOptions = (ctx: Koa.Context) => {
+  const auth = getAuthFromKoaContext(ctx);
+  const route = ctx.state?.route;
+  const options: { auth: unknown; strictParams?: boolean; route?: typeof route } = { auth, route };
+  const apiStrictParams = strapi.config.get('api.rest.strictParams');
+  if (typeof apiStrictParams === 'boolean') {
+    options.strictParams = apiStrictParams;
+  }
+  return options;
+};
 
 function createController<T extends Struct.SingleTypeSchema | Struct.CollectionTypeSchema>(opts: {
   contentType: T;
@@ -32,6 +44,7 @@ function createController({
       return transformResponse(data, meta, {
         contentType,
         useJsonAPIFormat: ctx?.headers?.['strapi-response-format'] === 'v4',
+        encodeSourceMaps: ctx?.headers?.['strapi-encode-source-maps'] === 'true',
       });
     },
 
@@ -42,27 +55,19 @@ function createController({
     },
 
     async sanitizeInput(data, ctx) {
-      const auth = getAuthFromKoaContext(ctx);
-
-      return strapi.contentAPI.sanitize.input(data, contentType, { auth });
+      return strapi.contentAPI.sanitize.input(data, contentType, getContentAPIOptions(ctx));
     },
 
     async sanitizeQuery(ctx) {
-      const auth = getAuthFromKoaContext(ctx);
-
-      return strapi.contentAPI.sanitize.query(ctx.query, contentType, { auth });
+      return strapi.contentAPI.sanitize.query(ctx.query, contentType, getContentAPIOptions(ctx));
     },
 
     async validateQuery(ctx) {
-      const auth = getAuthFromKoaContext(ctx);
-
-      return strapi.contentAPI.validate.query(ctx.query, contentType, { auth });
+      return strapi.contentAPI.validate.query(ctx.query, contentType, getContentAPIOptions(ctx));
     },
 
     async validateInput(data, ctx) {
-      const auth = getAuthFromKoaContext(ctx);
-
-      return strapi.contentAPI.validate.input(data, contentType, { auth });
+      return strapi.contentAPI.validate.input(data, contentType, getContentAPIOptions(ctx));
     },
   };
 

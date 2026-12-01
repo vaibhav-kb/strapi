@@ -14,13 +14,25 @@ import {
   FILTERS_WITH_NO_VALUE,
 } from '../constants/filters';
 import { useControllableState } from '../hooks/useControllableState';
-import { useQueryParams } from '../hooks/useQueryParams';
+import {
+  deepEncodeQueryValues,
+  useQueryParams,
+  withEncodedUserParams,
+} from '../hooks/useQueryParams';
+import {
+  splitDateTimeFilterValue,
+  takesDateTimeValue,
+  toApiFilters,
+} from '../utils/dateTimeFilters';
 
 import { createContext } from './Context';
+import { DateTimeFilterInput } from './DateTimeFilterInput';
 import { Form, InputProps } from './Form';
 import { InputRenderer } from './FormInputs/Renderer';
 
 import type { Schema } from '@strapi/types';
+
+const EMPTY_OPTIONS: NonNullable<RootProps['options']> = [];
 
 /* -------------------------------------------------------------------------------------------------
  * Root
@@ -29,7 +41,15 @@ import type { Schema } from '@strapi/types';
 interface FilterFormData {
   name: string;
   filter: string;
-  value?: string;
+  value?: string | boolean | null;
+}
+
+/**
+ * Carries the position in the `$and` array so we replace that exact entry, not every entry
+ * sharing the same `(name, operator, value)`.
+ */
+interface EditingFilter extends FilterFormData {
+  index: number;
 }
 
 interface FitlersContextValue {
@@ -37,11 +57,41 @@ interface FitlersContextValue {
   onChange: (data: FilterFormData) => void;
   options: Filters.Filter[];
   setOpen: (open: boolean) => void;
+  editingFilter: EditingFilter | null;
+  setEditingFilter: (filter: EditingFilter | null) => void;
 }
 
 const [FiltersProvider, useFilters] = createContext<FitlersContextValue>('Filters');
 
-interface RootProps extends Partial<FitlersContextValue>, Popover.Props {
+const getFilterDetails = (
+  filterEntry: Record<string, unknown>,
+  options: Filters.Filter[]
+): { name: string; operator: string; value: unknown } | null => {
+  const [name] = Object.keys(filterEntry);
+  const option = options.find((o) => o.name === name);
+  if (!option) {
+    return null;
+  }
+
+  const operatorObj =
+    option.type === 'relation'
+      ? (filterEntry[name] as Record<string, unknown>)?.[option.mainField?.name ?? 'id']
+      : filterEntry[name];
+
+  if (typeof operatorObj !== 'object' || operatorObj === null) {
+    return null;
+  }
+
+  const [operator] = Object.keys(operatorObj as Record<string, unknown>);
+  if (!operator) {
+    return null;
+  }
+
+  return { name, operator, value: (operatorObj as Record<string, unknown>)[operator] };
+};
+
+interface RootProps
+  extends Partial<Pick<FitlersContextValue, 'disabled' | 'onChange' | 'options'>>, Popover.Props {
   children: React.ReactNode;
 }
 
@@ -49,22 +99,31 @@ const Root = ({
   children,
   disabled = false,
   onChange,
-  options = [],
+  options = EMPTY_OPTIONS,
   onOpenChange,
   open: openProp,
   defaultOpen,
   ...restProps
 }: RootProps) => {
+  const [editingFilter, setEditingFilter] = React.useState<EditingFilter | null>(null);
+
   const handleChange = (data: FilterFormData) => {
     if (onChange) {
       onChange(data);
     }
   };
+
   const [open = false, setOpen] = useControllableState({
     prop: openProp,
     defaultProp: defaultOpen,
     onChange: onOpenChange,
   });
+
+  React.useEffect(() => {
+    if (!open) {
+      setEditingFilter(null);
+    }
+  }, [open]);
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen} {...restProps}>
@@ -73,6 +132,8 @@ const Root = ({
         disabled={disabled}
         onChange={handleChange}
         options={options}
+        editingFilter={editingFilter}
+        setEditingFilter={setEditingFilter}
       >
         {children}
       </FiltersProvider>
@@ -108,35 +169,52 @@ const Trigger = React.forwardRef<HTMLButtonElement, Filters.TriggerProps>(
 /* -------------------------------------------------------------------------------------------------
  * Popover
  * -----------------------------------------------------------------------------------------------*/
-
-const PopoverImpl = () => {
+/**
+ * The zIndex property is used to override the zIndex of the Portal element of the Popover.
+ * This is needed to ensure that the DatePicker is rendered above the Popover when opened.
+ * The issue was that both the DatePicker and the Popover are rendered in a Portal and have the same zIndex.
+ * On init, since the DatePicker is rendered before the Popover in the DOM,
+ * it's causing the issue of appearing behind the Popover.
+ */
+const PopoverImpl = ({ zIndex }: { zIndex?: number }) => {
   const [{ query }, setQuery] = useQueryParams<Filters.Query>();
   const { formatMessage } = useIntl();
   const options = useFilters('Popover', ({ options }) => options);
   const onChange = useFilters('Popover', ({ onChange }) => onChange);
   const setOpen = useFilters('Popover', ({ setOpen }) => setOpen);
+  const editingFilter = useFilters('Popover', ({ editingFilter }) => editingFilter);
+  const setEditingFilter = useFilters('Popover', ({ setEditingFilter }) => setEditingFilter);
+
+  const initialValues = React.useMemo(() => {
+    return editingFilter ?? { name: options[0]?.name, filter: BASE_FILTERS[0].value };
+  }, [editingFilter, options]);
 
   if (options.length === 0) {
     return null;
   }
 
   const handleSubmit = (data: FilterFormData) => {
-    const value = FILTERS_WITH_NO_VALUE.includes(data.filter)
-      ? 'true'
-      : encodeURIComponent(data.value ?? '');
+    /**
+     * There will ALWAYS be an option because we use the options to create the form data.
+     */
+    const fieldOptions = options.find((filter) => filter.name === data.name)!;
+    const type = fieldOptions.mainField?.type ?? fieldOptions.type;
+
+    /**
+     * An untouched boolean toggle is `undefined` but renders as `false`, and `false` itself is falsy,
+     * so it has to be stringified before the emptiness check below.
+     * A cleared toggle (`null`) stays empty.
+     */
+    const rawValue = data.value === undefined && type === 'boolean' ? false : (data.value ?? '');
+    const value = FILTERS_WITH_NO_VALUE.includes(data.filter) ? 'true' : String(rawValue);
 
     if (!value) {
       return;
     }
 
     if (onChange) {
-      onChange(data);
+      onChange({ ...data, value: rawValue });
     }
-
-    /**
-     * There will ALWAYS be an option because we use the options to create the form data.
-     */
-    const fieldOptions = options.find((filter) => filter.name === data.name)!;
 
     /**
      * If the filter is a relation, we need to nest the filter object,
@@ -152,41 +230,56 @@ const PopoverImpl = () => {
       [data.filter]: value,
     };
 
-    const newFilterQuery = {
-      ...query.filters,
-      $and: [
-        ...(query.filters?.$and ?? []),
-        {
-          [data.name]:
-            fieldOptions.type === 'relation'
-              ? {
-                  [fieldOptions.mainField?.name ?? 'id']: operatorValuePairing,
-                }
-              : operatorValuePairing,
-        },
-      ],
+    const newFilterEntry = {
+      [data.name]:
+        fieldOptions.type === 'relation'
+          ? {
+              [fieldOptions.mainField?.name ?? 'id']: operatorValuePairing,
+            }
+          : operatorValuePairing,
     };
 
-    setQuery({ filters: newFilterQuery, page: 1 });
+    const existingFilters = getAppliedFilters(query);
+
+    const newFilterQuery = editingFilter
+      ? {
+          ...query.filters,
+          $and: existingFilters.map((filter, i) =>
+            i === editingFilter.index ? newFilterEntry : filter
+          ),
+        }
+      : {
+          ...query.filters,
+          $and: [...existingFilters, newFilterEntry],
+        };
+
+    setQuery(
+      withEncodedUserParams(query, { filters: deepEncodeQueryValues(newFilterQuery), page: 1 }),
+      'push',
+      true
+    );
     setOpen(false);
+    setEditingFilter(null);
   };
 
   return (
-    <Popover.Content>
+    <Popover.Content style={{ zIndex }}>
       <Box padding={3}>
         <Form
           method="POST"
-          initialValues={
-            {
-              name: options[0]?.name,
-              filter: BASE_FILTERS[0].value,
-            } satisfies FilterFormData
-          }
+          initialValues={initialValues}
           onSubmit={handleSubmit}
+          key={
+            editingFilter
+              ? `edit-${editingFilter.index}-${editingFilter.name}-${editingFilter.filter}-${editingFilter.value ?? 'empty'}`
+              : 'create'
+          }
         >
           {({ values: formValues, modified, isSubmitting }) => {
             const filter = options.find((filter) => filter.name === formValues.name);
-            const Input = filter?.input || InputRenderer;
+            const Input =
+              filter?.input ??
+              (filter && takesDateTimeValue(filter) ? DateTimeFilterInput : InputRenderer);
             return (
               <Flex direction="column" alignItems="stretch" gap={2} style={{ minWidth: 184 }}>
                 {[
@@ -200,11 +293,13 @@ const PopoverImpl = () => {
                       label: filter.label,
                       value: filter.name,
                     })),
-                    placholder: formatMessage({
+                    placeholder: formatMessage({
                       id: 'app.utils.select-field',
                       defaultMessage: 'Select field',
                     }),
                     type: 'enumeration' as const,
+                    // A filter always has a field: the placeholder isn't an option to pick
+                    required: true,
                   },
                   {
                     ['aria-label']: formatMessage({
@@ -223,16 +318,16 @@ const PopoverImpl = () => {
                       defaultMessage: 'Select filter',
                     }),
                     type: 'enumeration' as const,
+                    required: true,
                   },
                 ].map((field) => (
                   <InputRenderer key={field.name} {...field} />
                 ))}
                 {filter &&
                 formValues.filter &&
-                formValues.filter !== '$null' &&
-                formValues.filter !== '$notNull' ? (
+                !FILTERS_WITH_NO_VALUE.includes(formValues.filter) ? (
                   <Input
-                    {...filter}
+                    {...toValueInputProps(filter)}
                     label={null}
                     aria-label={filter.label}
                     name="value"
@@ -248,7 +343,12 @@ const PopoverImpl = () => {
                   type="submit"
                   fullWidth
                 >
-                  {formatMessage({ id: 'app.utils.add-filter', defaultMessage: 'Add filter' })}
+                  {editingFilter
+                    ? formatMessage({
+                        id: 'app.utils.update-filter',
+                        defaultMessage: 'Update filter',
+                      })
+                    : formatMessage({ id: 'app.utils.add-filter', defaultMessage: 'Add filter' })}
                 </Button>
               </Flex>
             );
@@ -258,6 +358,20 @@ const PopoverImpl = () => {
     </Popover.Content>
   );
 };
+
+// The tag and the popover read these: the value inputs would pass them on to the DOM
+const toValueInputProps = ({
+  formatValue: _formatValue,
+  input: _input,
+  operators: _operators,
+  ...filter
+}: Filters.Filter): Omit<Filters.ValueInputProps, 'aria-label'> => filter;
+
+/**
+ * The `$and` array of the URL, or nothing: a hand-edited URL can make it a string or an object
+ */
+const getAppliedFilters = (query: Filters.Query | undefined) =>
+  Array.isArray(query?.filters?.$and) ? query.filters.$and : [];
 
 /**
  * Depending on the selected field find the possible filters to apply
@@ -313,137 +427,161 @@ const List = () => {
   const [{ query }, setQuery] = useQueryParams<Filters.Query>();
 
   const options = useFilters('List', ({ options }) => options);
+  const queryFilters = getAppliedFilters(query);
+  /**
+   * One stable key per list slot, kept in a ref. The write happens during
+   * render, but it is driven by the list length and not by the number of render
+   * calls, so a repeat invocation (the StrictMode double render) finds the
+   * lengths already equal and changes nothing. A content-derived key is not an
+   * option: identical filters are a legal query, so a key would still need an
+   * occurrence counter on top of the content.
+   */
+  const filterKeyPrefix = React.useId();
+  const nextFilterKey = React.useRef(0);
+  const filterKeys = React.useRef<string[]>([]);
 
-  const handleClick = (data: FilterFormData) => {
-    /**
-     * Check the name, operator and value to see if it already exists in the query
-     * if it does, remove it.
-     */
-    const nextFilters = (query?.filters?.$and ?? []).filter((filter) => {
-      const [attributeName] = Object.keys(filter);
-      if (attributeName !== data.name) {
-        return true;
-      }
+  while (filterKeys.current.length < queryFilters.length) {
+    filterKeys.current.push(`${filterKeyPrefix}-${nextFilterKey.current}`);
+    nextFilterKey.current += 1;
+  }
+  /**
+   * Truncation drops keys from the tail. `handleRemove` splices the removed
+   * slot out first, so removal through this component stays correct. A list
+   * that shrinks by any other route (browser history, an external `setQuery`,
+   * a clear all) shifts the remaining keys and falls back to the index-key
+   * behaviour this replaced. Accepted limit, not a bug to chase.
+   */
+  filterKeys.current.length = queryFilters.length;
 
-      const { type, mainField } = options.find(({ name }) => name === attributeName)!;
+  const filtersWithKeys = queryFilters.map((queryFilter, index) => ({
+    queryFilter,
+    index,
+    key: filterKeys.current[index],
+  }));
 
-      if (type === 'relation') {
-        const filterObj = filter[attributeName][mainField?.name ?? 'id'];
+  /**
+   * Removed by position: identical filters are a legal query, so matching on
+   * `(name, operator, value)` would drop every copy at once.
+   */
+  const handleRemove = (index: number) => {
+    const nextFilters = queryFilters.filter((_, i) => i !== index);
 
-        if (typeof filterObj === 'object') {
-          const [operator] = Object.keys(filterObj);
-          const value = filterObj[operator];
-
-          return !(operator === data.filter && value === data.value);
-        }
-
-        return true;
-      } else {
-        const filterObj = filter[attributeName];
-        const [operator] = Object.keys(filterObj);
-        const value = filterObj[operator];
-
-        return !(operator === data.filter && value === data.value);
-      }
-    });
-
-    setQuery({ filters: { $and: nextFilters }, page: 1 });
+    filterKeys.current.splice(index, 1);
+    setQuery(
+      withEncodedUserParams(query, {
+        filters: deepEncodeQueryValues({ $and: nextFilters }),
+        page: 1,
+      })
+    );
   };
 
-  if (!query?.filters?.$and?.length) {
+  if (queryFilters.length === 0) {
     return null;
   }
 
   return (
     <>
-      {query?.filters?.$and?.map((queryFilter) => {
-        const [attributeName] = Object.keys(queryFilter);
-        const filter = options.find(({ name }) => name === attributeName);
-        const filterObj = queryFilter[attributeName];
-
-        if (!filter || typeof filterObj !== 'object' || filterObj === null) {
+      {filtersWithKeys.map(({ queryFilter, index, key }) => {
+        const details = getFilterDetails(queryFilter, options);
+        if (!details || typeof details.value === 'object') {
           return null;
         }
 
-        if (filter.type === 'relation') {
-          const modelFilter = filterObj[filter.mainField?.name ?? 'id'];
-
-          if (typeof modelFilter === 'object') {
-            const [operator] = Object.keys(modelFilter);
-            const value = modelFilter[operator];
-            return (
-              <AttributeTag
-                key={`${attributeName}-${operator}-${value}`}
-                {...filter}
-                onClick={handleClick}
-                operator={operator}
-                value={value}
-              />
-            );
-          }
-
+        const filter = options.find(({ name }) => name === details.name);
+        if (!filter) {
           return null;
-        } else {
-          const [operator] = Object.keys(filterObj);
-          const value = filterObj[operator];
-
-          /**
-           * Something has gone wrong here, because the attribute is not a relation
-           * but we have a nested filter object.
-           */
-          if (typeof value === 'object') {
-            return null;
-          }
-
-          return (
-            <AttributeTag
-              key={`${attributeName}-${operator}-${value}`}
-              {...filter}
-              onClick={handleClick}
-              operator={operator}
-              value={value}
-            />
-          );
         }
+        /**
+         * `index` is the position in the raw `$and` array — entries skipped above still count.
+         * Never cache it: `qs` re-indexes on removal, so dropping entry 0 of [0, 1, 2]
+         * leaves [0, 1] and any held index goes stale.
+         */
+        return (
+          <AttributeTag
+            key={key}
+            {...filter}
+            index={index}
+            onRemove={handleRemove}
+            operator={details.operator}
+            value={String(details.value)}
+          />
+        );
       })}
     </>
   );
 };
 
 interface AttributeTagProps extends Filters.Filter {
-  onClick: (data: FilterFormData) => void;
+  /**
+   * Position in the `$and` array. An explicit prop rather than a closure bound at the call
+   * site, so it stays part of the props comparison if this ever gets memoised.
+   */
+  index: number;
+  onRemove: (index: number) => void;
   operator: string;
   value: string;
 }
 
 const AttributeTag = ({
+  formatValue,
+  index,
   input,
   label,
   mainField,
   name,
-  onClick,
+  onRemove,
   operator,
   options,
   value,
   ...filter
 }: AttributeTagProps) => {
   const { formatMessage, formatDate, formatTime, formatNumber } = useIntl();
-
-  const handleClick = () => {
-    onClick({ name, value, filter: operator });
-  };
+  const setOpen = useFilters('AttributeTag', ({ setOpen }) => setOpen);
+  const setEditingFilter = useFilters('AttributeTag', ({ setEditingFilter }) => setEditingFilter);
 
   const type = mainField?.type ? mainField.type : filter.type;
 
+  const getEditValue = () => {
+    if (FILTERS_WITH_NO_VALUE.includes(operator)) {
+      return undefined;
+    }
+
+    // the query holds `'true'`/`'false'`, the toggle needs a real boolean
+    return type === 'boolean' ? value === 'true' : value;
+  };
+
+  const handleEdit = () => {
+    setEditingFilter({
+      name,
+      filter: operator,
+      index,
+      value: getEditValue(),
+    });
+    setOpen(true);
+  };
+
+  const handleRemove = () => {
+    onRemove(index);
+  };
+
+  const hasValue = !FILTERS_WITH_NO_VALUE.includes(operator);
   let formattedValue: string = value;
 
-  switch (type) {
+  // "is null" stores `true` as its value: formatting it as a date logs an error
+  switch (hasValue && !formatValue ? type : undefined) {
     case 'date':
       formattedValue = formatDate(value, { dateStyle: 'full' });
       break;
-    case 'datetime':
-      formattedValue = formatDate(value, { dateStyle: 'full', timeStyle: 'short' });
+    case 'datetime': {
+      // A date alone matches the day, a date and time the minute: the tag says which
+      const { date, time } = splitDateTimeFilterValue(value);
+      if (date) {
+        formattedValue = time
+          ? formatDate(new Date(value), { dateStyle: 'full', timeStyle: 'short' })
+          : formatDate(date, { dateStyle: 'full' });
+      }
       break;
+    }
     case 'time':
       const [hour, minute] = value.split(':');
       const date = new Date();
@@ -463,6 +601,10 @@ const AttributeTag = ({
       break;
   }
 
+  if (hasValue && formatValue) {
+    formattedValue = formatValue(value);
+  }
+
   // Handle custom input
   if (input && options) {
     // If the custom input has an options array, find the option with a customValue matching the query value
@@ -474,17 +616,25 @@ const AttributeTag = ({
       ? typeof selectedOption === 'string'
         ? selectedOption
         : (selectedOption.label ?? selectedOption.value)
-      : value;
+      : formatValue
+        ? formattedValue
+        : value;
   }
 
-  const content = `${label} ${formatMessage({
+  const operatorLabel = formatMessage({
     id: `components.FilterOptions.FILTER_TYPES.${operator}`,
     defaultMessage: operator,
-  })} ${operator !== '$null' && operator !== '$notNull' ? formattedValue : ''}`;
+  });
+
+  const content = hasValue
+    ? `${label} ${operatorLabel} ${formattedValue}`
+    : `${label} ${operatorLabel}`;
 
   return (
-    <Tag padding={1} onClick={handleClick} icon={<Cross />}>
-      {content}
+    <Tag padding={1} onClick={handleRemove} icon={<Cross />} label={content}>
+      <Box tag="span" cursor="pointer" onClick={handleEdit}>
+        {content}
+      </Box>
     </Tag>
   );
 };
@@ -508,6 +658,13 @@ interface MainField {
 // eslint-disable-next-line @typescript-eslint/no-namespace
 namespace Filters {
   export interface Filter {
+    /**
+     * How the filter tag shows the value, when the type's default doesn't fit
+     * e.g. a custom input storing values the type can't format.
+     * With `input` and `options`, the label of the matching option still wins.
+     * Only the tag reads it: value inputs don't receive it.
+     */
+    formatValue?: (value: string) => string;
     input?: React.ComponentType<ValueInputProps>;
     label: string;
     /**
@@ -525,7 +682,14 @@ namespace Filters {
     type: InputProps['type'] | 'relation' | 'custom';
   }
 
-  export interface ValueInputProps extends Omit<Filter, 'label'> {
+  /**
+   * What a custom `input` receives: the filter's description of its value,
+   * without what only the popover and the tag read
+   */
+  export interface ValueInputProps extends Omit<
+    Filter,
+    'label' | 'formatValue' | 'input' | 'operators'
+  > {
     ['aria-label']: string;
   }
 
@@ -560,7 +724,8 @@ namespace Filters {
       $and?: Array<Record<string, Record<string, string | Record<string, string>>>>;
     };
     page?: number;
+    _q?: string;
   }
 }
 
-export { Filters };
+export { Filters, toApiFilters };

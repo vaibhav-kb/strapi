@@ -1,9 +1,21 @@
 import { render, screen, server } from '@tests/utils';
-import { rest } from 'msw';
+import { http, HttpResponse } from 'msw';
 
 import { SettingsPage } from '../SettingsPage';
 
+const mockSettings = (aiLocalizationsAvailable: boolean) => {
+  server.use(
+    http.get('/i18n/settings', () =>
+      HttpResponse.json({ data: { aiLocalizations: false, aiLocalizationsAvailable } })
+    )
+  );
+};
+
 describe('Settings Page', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
   it('renders correctly with default data', async () => {
     render(<SettingsPage />);
 
@@ -35,7 +47,7 @@ describe('Settings Page', () => {
   });
 
   it('renders the no locales layout correctly', async () => {
-    server.use(rest.get('/i18n/locales', (_, res, ctx) => res(ctx.json([]))));
+    server.use(http.get('/i18n/locales', () => HttpResponse.json([])));
 
     render(<SettingsPage />);
 
@@ -45,5 +57,39 @@ describe('Settings Page', () => {
 
     expect(screen.getByText('There are no locales')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Add new locale' })).toHaveLength(2);
+  });
+
+  it('should display AI translations section when AI is available', async () => {
+    mockSettings(true);
+
+    render(<SettingsPage />);
+
+    // Wait for the page to load completely
+    await screen.findByRole('heading', { name: 'Internationalization' });
+
+    // Check that AI Translations section is visible
+    expect(await screen.findByRole('heading', { name: 'AI Translations' })).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /Everytime you save in the Content Manager, our AI will use your default locale to translate all other locales automatically/i
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('should not display AI translations section when AI is not available', async () => {
+    mockSettings(false);
+
+    render(<SettingsPage />);
+
+    // Wait for the page to load
+    await screen.findByRole('heading', { name: 'Internationalization' });
+
+    // Check that AI Translations section is NOT visible
+    expect(screen.queryByRole('heading', { name: 'AI Translations' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        /Everytime you save in the Content Manager, our AI will use your default locale to translate all other locales automatically/i
+      )
+    ).not.toBeInTheDocument();
   });
 });

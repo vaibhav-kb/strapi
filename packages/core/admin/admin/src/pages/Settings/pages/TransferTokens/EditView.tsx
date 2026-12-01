@@ -6,7 +6,6 @@ import { useIntl } from 'react-intl';
 import { useLocation, useNavigate, useMatch } from 'react-router-dom';
 import * as yup from 'yup';
 
-import { useGuidedTour } from '../../../../components/GuidedTour/Provider';
 import { Layouts } from '../../../../components/Layouts/Layout';
 import { Page } from '../../../../components/PageHelpers';
 import { useTypedSelector } from '../../../../core/store/hooks';
@@ -34,6 +33,9 @@ import type {
   SanitizedTransferToken,
 } from '../../../../../../shared/contracts/transfer';
 
+const EMPTY_ERRORS: NonNullable<FormTransferTokenContainerProps['errors']> = {};
+const EMPTY_TRANSFER_TOKEN: NonNullable<FormTransferTokenContainerProps['transferToken']> = {};
+
 const schema = yup.object().shape({
   name: yup.string().max(100).required(translatedErrors.required.id),
   description: yup.string().nullable(),
@@ -60,7 +62,6 @@ const EditView = () => {
       : null
   );
   const { trackUsage } = useTracking();
-  const setCurrentStep = useGuidedTour('EditView', (state) => state.setCurrentStep);
   const permissions = useTypedSelector(
     (state) => state.admin_app.permissions.settings?.['transfer-tokens']
   );
@@ -205,7 +206,7 @@ const EditView = () => {
             tokenType: TRANSFER_TOKEN_TYPE,
           });
         }
-      } catch (err) {
+      } catch {
         toggleNotification({
           type: 'danger',
           message: formatMessage({
@@ -328,12 +329,12 @@ interface FormTransferTokenContainerProps {
 }
 
 const FormTransferTokenContainer = ({
-  errors = {},
+  errors = EMPTY_ERRORS,
   onChange,
   canEditInputs,
   isCreating,
   values,
-  transferToken = {},
+  transferToken = EMPTY_TRANSFER_TOKEN,
 }: FormTransferTokenContainerProps) => {
   const { formatMessage } = useIntl();
 

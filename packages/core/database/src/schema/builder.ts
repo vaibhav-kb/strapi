@@ -1,4 +1,4 @@
-import { isNil, prop, omit, castArray } from 'lodash/fp';
+import { omit, castArray } from 'lodash';
 import createDebug from 'debug';
 
 import type { Knex } from 'knex';
@@ -57,6 +57,16 @@ export default (db: Database) => {
       }
 
       await db.connection.transaction(async (trx) => {
+        // Postgres refuses to drop a table another table still references.
+        // Drop Strapi's own foreign keys first instead of CASCADE, which would
+        // also remove views and constraints Strapi does not manage.
+        if (db.dialect.client === 'postgres') {
+          for (const table of schema.tables) {
+            const schemaBuilder = this.getSchemaBuilder(trx);
+            await helpers.dropTableForeignKeys(schemaBuilder, table);
+          }
+        }
+
         for (const table of schema.tables.reverse()) {
           const schemaBuilder = this.getSchemaBuilder(trx);
           await helpers.dropTable(schemaBuilder, table);
@@ -76,11 +86,24 @@ export default (db: Database) => {
 
       // Pre-fetch metadata for all updated tables
       const existingMetadata: Record<string, { indexes: Index[]; foreignKeys: ForeignKey[] }> = {};
+      const columnTypes: Record<string, Record<string, string | null>> = {};
+
       for (const table of schemaDiff.tables.updated) {
         existingMetadata[table.name] = {
           indexes: await db.dialect.schemaInspector.getIndexes(table.name),
           foreignKeys: await db.dialect.schemaInspector.getForeignKeys(table.name),
         };
+
+        // Pre-fetch column types for PostgreSQL to avoid transaction timeouts
+        if (db.config.connection.client === 'postgres') {
+          columnTypes[table.name] = {};
+          for (const updatedColumn of table.columns.updated) {
+            columnTypes[table.name][updatedColumn.name] = await helpers.getCurrentColumnType(
+              table.name,
+              updatedColumn.name
+            );
+          }
+        }
       }
 
       await db.connection.transaction(async (trx) => {
@@ -95,6 +118,28 @@ export default (db: Database) => {
             await helpers.dropTableForeignKeys(schemaBuilder, table);
           }
 
+          // Tables that stay can still reference a table that is about to be
+          // dropped. Remove those constraints first. CASCADE would also drop
+          // views and foreign keys Strapi does not manage.
+          if (db.dialect.client === 'postgres') {
+            for (const table of schemaDiff.tables.updated) {
+              const blocking = [
+                ...(table.foreignKeys?.removed ?? []),
+                ...(table.foreignKeys?.updated ?? []).map((foreignKey) => foreignKey.object),
+              ];
+
+              if (blocking.length === 0) {
+                continue;
+              }
+
+              const schemaBuilder = this.getSchemaBuilder(trx);
+              await helpers.dropTableForeignKeys(schemaBuilder, {
+                name: table.name,
+                foreignKeys: blocking,
+              } as Table);
+            }
+          }
+
           for (const table of schemaDiff.tables.removed) {
             debug(`Removing table: ${table.name}`);
 
@@ -105,6 +150,10 @@ export default (db: Database) => {
 
         for (const table of schemaDiff.tables.updated) {
           debug(`Updating table: ${table.name}`);
+
+          // Handle special type conversions before standard alterations
+          await helpers.handleSpecialTypeConversions(trx, table, columnTypes[table.name] || {});
+
           // alter table
           const schemaBuilder = this.getSchemaBuilder(trx);
 
@@ -160,6 +209,24 @@ const createHelpers = (db: Database) => {
 
     tableBuilder.dropForeign(columns, name);
   };
+
+  /**
+   * Postgres DROP CONSTRAINT fails when the constraint is already gone.
+   * Schema metadata is loaded before the update, so an earlier statement in
+   * the same migration may already have removed it.
+   */
+  const dropForeignKeyIfExists = async (
+    runner: Knex,
+    tableName: string,
+    constraintName: string
+  ) => {
+    const schemaName = db.getSchemaName();
+    const qualified = schemaName ? `${schemaName}.${tableName}` : tableName;
+    await runner.raw('ALTER TABLE ?? DROP CONSTRAINT IF EXISTS ??', [qualified, constraintName]);
+  };
+
+  const schemaRunner = (schemaBuilder: Knex.SchemaBuilder) =>
+    (schemaBuilder as Knex.SchemaBuilder & { client: Knex }).client;
 
   /**
    * Creates an index on a table
@@ -223,11 +290,11 @@ const createHelpers = (db: Database) => {
       col.unsigned();
     }
 
-    if (!isNil(defaultTo)) {
+    if (defaultTo != null) {
       const [value, opts] = castArray(defaultTo);
 
-      if (prop('isRaw', opts)) {
-        col.defaultTo(db.connection.raw(value), omit('isRaw', opts));
+      if (opts?.isRaw) {
+        col.defaultTo(db.connection.raw(value), omit(opts, 'isRaw'));
       } else {
         col.defaultTo(value, opts);
       }
@@ -299,6 +366,24 @@ const createHelpers = (db: Database) => {
 
     // Track dropped foreign keys
     const droppedForeignKeyNames: string[] = [];
+
+    if (db.dialect.client === 'postgres') {
+      const runner = schemaRunner(schemaBuilder);
+      const constraintNames = [
+        ...table.foreignKeys.removed.map((foreignKey) => foreignKey.name),
+        ...table.foreignKeys.updated.map((foreignKey) => foreignKey.object.name),
+      ];
+
+      for (const constraintName of constraintNames) {
+        await dropForeignKeyIfExists(runner, table.name, constraintName);
+        const index = existingForeignKeys.findIndex(
+          (foreignKey) => foreignKey?.name === constraintName
+        );
+        if (index >= 0) {
+          existingForeignKeys.splice(index, 1);
+        }
+      }
+    }
 
     await schemaBuilder.alterTable(table.name, async (tableBuilder) => {
       // Drop foreign keys first to avoid foreign key errors in the following steps
@@ -417,10 +502,157 @@ const createHelpers = (db: Database) => {
       return;
     }
 
+    if (db.dialect.client === 'postgres') {
+      const runner = schemaRunner(schemaBuilder);
+      for (const foreignKey of table.foreignKeys || []) {
+        await dropForeignKeyIfExists(runner, table.name, foreignKey.name);
+      }
+      return;
+    }
+
     // foreign keys
     await schemaBuilder.table(table.name, (tableBuilder) => {
       (table.foreignKeys || []).forEach((foreignKey) => dropForeignKey(tableBuilder, foreignKey));
     });
+  };
+
+  /**
+   * Get the current column type from the database
+   */
+  const getCurrentColumnType = async (
+    tableName: string,
+    columnName: string
+  ): Promise<string | null> => {
+    try {
+      const schemaName = db.getSchemaName();
+      const result = await db.connection.raw(
+        `
+        SELECT data_type 
+        FROM information_schema.columns 
+        WHERE table_name = ? 
+          AND column_name = ?
+          ${schemaName ? 'AND table_schema = ?' : ''}
+        LIMIT 1
+      `,
+        schemaName ? [tableName, columnName, schemaName] : [tableName, columnName]
+      );
+
+      return result.rows?.[0]?.data_type || null;
+    } catch (error) {
+      // Log error but don't fail the migration
+      debug(
+        `Failed to get column type for ${tableName}.${columnName}: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return null;
+    }
+  };
+
+  /**
+   * Apply column properties after type conversion
+   */
+  const applyColumnProperties = async (
+    trx: Knex.Transaction,
+    tableName: string,
+    columnName: string,
+    column: Column
+  ) => {
+    // Apply NOT NULL constraint
+    if (column.notNullable) {
+      await trx.raw(`ALTER TABLE ?? ALTER COLUMN ?? SET NOT NULL`, [tableName, columnName]);
+    } else {
+      await trx.raw(`ALTER TABLE ?? ALTER COLUMN ?? DROP NOT NULL`, [tableName, columnName]);
+    }
+
+    // Apply default value
+    if (column.defaultTo !== undefined) {
+      const [defaultValue, defaultOpts] = castArray(column.defaultTo);
+      if (defaultOpts?.isRaw) {
+        await trx.raw(`ALTER TABLE ?? ALTER COLUMN ?? SET DEFAULT ${defaultValue}`, [
+          tableName,
+          columnName,
+        ]);
+      } else {
+        // PostgreSQL doesn't support parameterized SET DEFAULT, so we need to escape the value
+        const escapedDefault =
+          typeof defaultValue === 'string' ? `'${defaultValue.replace(/'/g, "''")}'` : defaultValue;
+        await trx.raw(`ALTER TABLE ?? ALTER COLUMN ?? SET DEFAULT ${escapedDefault}`, [
+          tableName,
+          columnName,
+        ]);
+      }
+    }
+  };
+
+  /**
+   * Handle special type conversions that require custom SQL
+   */
+  const handleSpecialTypeConversions = async (
+    trx: Knex.Transaction,
+    table: TableDiff['diff'],
+    preloadedColumnTypes: Record<string, string | null> = {}
+  ) => {
+    // Only PostgreSQL needs special handling for now
+    if (db.config.connection.client !== 'postgres') {
+      return;
+    }
+
+    const conversionsToApply = [];
+
+    // Check each updated column for special type conversions
+    for (const updatedColumn of table.columns.updated) {
+      const { name: columnName, object: column } = updatedColumn;
+
+      // Use pre-loaded column type if available, otherwise fetch it
+      const currentType =
+        preloadedColumnTypes[columnName] ?? (await getCurrentColumnType(table.name, columnName));
+
+      if (currentType) {
+        // Check if dialect has special conversion SQL
+        const conversionSQL = db.dialect.getColumnTypeConversionSQL(currentType, column.type);
+
+        if (conversionSQL) {
+          conversionsToApply.push({
+            column: updatedColumn,
+            sql: conversionSQL.sql,
+            params: [table.name, columnName, columnName],
+            currentType,
+            targetType: column.type,
+            warning: conversionSQL.warning,
+          });
+        }
+      }
+    }
+
+    // Apply conversions
+    for (const conversion of conversionsToApply) {
+      const { column, sql, params, currentType, targetType, warning } = conversion;
+
+      // Log warning about type conversion
+      const warningMessage = warning || 'This conversion may result in data changes.';
+      db.logger.warn(
+        `Database type conversion: "${table.name}.${column.name}" from "${currentType}" to "${targetType}". ${warningMessage}`
+      );
+
+      debug(`Applying special type conversion for column ${column.name} on ${table.name}`);
+      debug(`Executing SQL: ${sql} with params: ${JSON.stringify(params)}`);
+
+      try {
+        // Execute the conversion using the transaction connection
+        await trx.raw(sql, params);
+        debug(`Successfully converted ${column.name} from ${currentType} to ${targetType}`);
+      } catch (conversionError) {
+        db.logger.error(
+          `Failed to convert column ${column.name}: ${conversionError instanceof Error ? conversionError.message : String(conversionError)}`
+        );
+        throw conversionError;
+      }
+
+      // Apply other column properties
+      await applyColumnProperties(trx, table.name, column.name, column.object);
+
+      // Remove from standard updates to prevent double processing
+      table.columns.updated = table.columns.updated.filter((col) => col.name !== column.name);
+    }
   };
 
   return {
@@ -429,5 +661,7 @@ const createHelpers = (db: Database) => {
     dropTable,
     createTableForeignKeys,
     dropTableForeignKeys,
+    handleSpecialTypeConversions,
+    getCurrentColumnType,
   };
 };

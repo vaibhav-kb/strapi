@@ -155,7 +155,6 @@ const PreviewHeader = () => {
   const document = usePreviewContext('PreviewHeader', (state) => state.document);
   const schema = usePreviewContext('PreviewHeader', (state) => state.schema);
   const meta = usePreviewContext('PreviewHeader', (state) => state.meta);
-  const onPreview = usePreviewContext('PreviewHeader', (state) => state.onPreview);
   const plugins = useStrapiApp('PreviewHeader', (state) => state.plugins);
 
   const [{ query }] = useQueryParams<{
@@ -176,9 +175,10 @@ const PreviewHeader = () => {
     });
   };
 
+  const activeTab = query.status ?? null;
   const hasDraftAndPublish = schema.options?.draftAndPublish ?? false;
   const documentActionProps = {
-    activeTab: query.status ?? null,
+    activeTab,
     collectionType: schema.kind === 'collectionType' ? 'collection-types' : 'single-types',
     model: schema.uid,
     documentId: schema.kind === 'collectionType' ? document.documentId : undefined,
@@ -217,7 +217,6 @@ const PreviewHeader = () => {
         </Flex>
         <Flex gap={2}>
           <IconButton
-            type="button"
             label={formatMessage({
               id: 'preview.copy.label',
               defaultMessage: 'Copy preview link',
@@ -226,7 +225,7 @@ const PreviewHeader = () => {
           >
             <LinkIcon />
           </IconButton>
-          <InjectionZone area="preview.actions" />
+          <InjectionZone {...documentActionProps} area="preview.actions" />
           <DescriptionComponentRenderer
             props={documentActionProps}
             descriptions={(

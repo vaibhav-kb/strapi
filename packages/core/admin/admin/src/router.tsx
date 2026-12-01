@@ -52,12 +52,12 @@ const getInitialRoutes = (): RouteObject[] => [
     },
   },
   {
-    path: 'marketplace',
+    path: 'me/sessions',
     lazy: async () => {
-      const { ProtectedMarketplacePage } = await import('./pages/Marketplace/MarketplacePage');
+      const { SessionsPage } = await import('./pages/SessionsPage');
 
       return {
-        Component: ProtectedMarketplacePage,
+        Component: SessionsPage,
       };
     },
   },
@@ -74,9 +74,8 @@ const getInitialRoutes = (): RouteObject[] => [
       {
         path: 'application-infos',
         lazy: async () => {
-          const { ApplicationInfoPage } = await import(
-            './pages/Settings/pages/ApplicationInfo/ApplicationInfoPage'
-          );
+          const { ApplicationInfoPage } =
+            await import('./pages/Settings/pages/ApplicationInfo/ApplicationInfoPage');
 
           return {
             Component: ApplicationInfoPage,
@@ -93,7 +92,7 @@ const getInitialRoutes = (): RouteObject[] => [
       //     ),
       //   }))
       // ),
-      ...[...getSettingsEERoutes(), ...ROUTES_CE].filter(
+      ...[...getSettingsEERoutes(), ...ROUTES_CE()].filter(
         (route, index, refArray) => refArray.findIndex((obj) => obj.path === route.path) === index
       ),
     ],

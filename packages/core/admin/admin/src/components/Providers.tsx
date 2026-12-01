@@ -10,7 +10,7 @@ import { NotificationsProvider } from '../features/Notifications';
 import { StrapiAppProvider } from '../features/StrapiApp';
 import { TrackingProvider } from '../features/Tracking';
 
-import { GuidedTourProvider } from './GuidedTour/Provider';
+import { GuidedTourProvider } from './GuidedTour/GuidedTourProvider';
 import { LanguageProvider } from './LanguageProvider';
 import { Theme } from './Theme';
 
@@ -50,11 +50,11 @@ const Providers = ({ children, strapi, store }: ProvidersProps) => {
     >
       <Provider store={store}>
         <QueryClientProvider client={queryClient}>
-          <AuthProvider>
-            <HistoryProvider>
-              <LanguageProvider messages={strapi.configurations.translations}>
-                <Theme themes={strapi.configurations.themes}>
-                  <NotificationsProvider>
+          <LanguageProvider messages={strapi.configurations.translations}>
+            <Theme themes={strapi.configurations.themes}>
+              <NotificationsProvider>
+                <AuthProvider>
+                  <HistoryProvider>
                     <TrackingProvider>
                       <GuidedTourProvider>
                         <ConfigurationProvider
@@ -66,11 +66,11 @@ const Providers = ({ children, strapi, store }: ProvidersProps) => {
                         </ConfigurationProvider>
                       </GuidedTourProvider>
                     </TrackingProvider>
-                  </NotificationsProvider>
-                </Theme>
-              </LanguageProvider>
-            </HistoryProvider>
-          </AuthProvider>
+                  </HistoryProvider>
+                </AuthProvider>
+              </NotificationsProvider>
+            </Theme>
+          </LanguageProvider>
         </QueryClientProvider>
       </Provider>
     </StrapiAppProvider>

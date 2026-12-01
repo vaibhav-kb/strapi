@@ -56,17 +56,26 @@ type FileFormat = {
   url: string;
 };
 
+export interface FocalPoint {
+  x: number;
+  y: number;
+}
+
 export interface File {
   id: number;
   name: string;
   alternativeText?: string | null;
   caption?: string | null;
+  focalPoint?: FocalPoint | null;
   width?: number | null;
   height?: number | null;
   formats?:
     | Record<string, FileFormat>
     | {
         thumbnail: {
+          url: string;
+        };
+        small?: {
           url: string;
         };
       }
@@ -97,12 +106,31 @@ export interface File {
   isLocal?: boolean;
 }
 
+export type UploadFileInfo = Pick<
+  File,
+  'name' | 'alternativeText' | 'caption' | 'focalPoint' | 'folder'
+>;
+
 export interface RawFile extends Blob {
   size: number;
   lastModified: number;
   name: string;
   type: string;
 }
+
+/**
+ * `error.details` of a too-large upload, with `limit` in bytes:
+ * - `FileTooBig`: `formidable.maxFileSize` on the `strapi::body` middleware
+ * - `SizeLimitExceeded`: `upload.config.sizeLimit`, or the deprecated `setting` when that is the
+ *   one that applied
+ */
+export type UploadTooLargeDetails =
+  | { code: 'FileTooBig'; limit: number }
+  | {
+      code: 'SizeLimitExceeded';
+      limit: number;
+      setting?: 'upload.config.providerOptions.sizeLimit';
+    };
 
 export interface Pagination {
   page: number;
@@ -209,6 +237,7 @@ export declare namespace DeleteFile {
 
 /**
  * POST /upload - Create a file
+ * @deprecated Use CreateFilesStream instead
  */
 export declare namespace CreateFile {
   export interface Request {
@@ -219,6 +248,106 @@ export declare namespace CreateFile {
     data: File[];
     error?: errors.ApplicationError | errors.ValidationError;
   }
+}
+
+/**
+ * POST /upload/files - Upload a single file
+ *
+ * Accepts one file per request (multipart `files` + `fileInfo`) and returns the
+ * single created `File`. Does not run inline AI metadata generation.
+ */
+export declare namespace UploadFile {
+  export interface Request {
+    body: FormData;
+  }
+  export interface Response {
+    data: File;
+    error?: errors.ApplicationError | errors.ValidationError;
+  }
+}
+
+/**
+ * POST /upload/actions/upload-from-urls - Stream upload files with partial success support
+ *
+ * Still used by the URL upload flow (`uploadFromUrls`).
+ */
+export declare namespace CreateFilesStream {
+  export interface FileUploadError {
+    name: string;
+    message: string;
+  }
+  export interface Request {
+    body: FormData;
+  }
+  export interface Response {
+    data: File[];
+    errors?: FileUploadError[];
+  }
+}
+
+/**
+ * POST /upload/actions/upload-from-urls - SSE streaming event types
+ *
+ * The endpoint streams Server-Sent Events as each file is processed.
+ * The final `stream:complete` event carries the same shape as CreateFilesStream.Response.
+ */
+export declare namespace CreateFilesStreamEvents {
+  export interface FileFetchingEvent {
+    url: string;
+    index: number;
+    total: number;
+  }
+
+  /**
+   * Byte progress of the remote -> server temp file transfer, throttled server-side.
+   *
+   * `loadedBytes` / `totalBytes` rather than `loaded` / `total`: `total` already means
+   * "number of files in the batch" on the fetching and uploading events.
+   *
+   * `totalBytes` is `null` when the remote sent no usable `Content-Length` — consumers must
+   * leave the row indeterminate rather than invent a denominator.
+   */
+  export interface FileProgressEvent {
+    index: number;
+    loadedBytes: number;
+    totalBytes: number | null;
+    phase: 'fetch';
+  }
+
+  export interface FileUploadingEvent {
+    name: string;
+    index: number;
+    total: number;
+    size: number;
+  }
+
+  export interface FileCompleteEvent {
+    name: string;
+    index: number;
+    file: File;
+  }
+
+  export interface FileErrorEvent {
+    name: string;
+    index: number;
+    message: string;
+    /** `details` of the `ApplicationError` that failed the file, if any. */
+    details?: UploadTooLargeDetails | Record<string, unknown>;
+  }
+
+  export interface StreamCompleteEvent {
+    data: File[];
+    errors: CreateFilesStream.FileUploadError[];
+  }
+
+  export type SSEEventMap = {
+    'file:fetching': FileFetchingEvent;
+    'file:progress': FileProgressEvent;
+    'file:uploading': FileUploadingEvent;
+    'file:complete': FileCompleteEvent;
+    'file:error': FileErrorEvent;
+    'stream:complete': StreamCompleteEvent;
+  };
 }
 
 /**
@@ -234,3 +363,110 @@ export declare namespace UpdateFile {
     error?: errors.ApplicationError | errors.ValidationError;
   }
 }
+
+/**
+ * POST /upload/actions/bulk-update - Bulk update files
+ */
+export declare namespace BulkUpdateFiles {
+  export interface Request {
+    body: {
+      updates: Array<{
+        id: number;
+        fileInfo: {
+          name?: string;
+          alternativeText?: string | null;
+          caption?: string | null;
+          focalPoint?: FocalPoint | null;
+          folder?: number | null;
+        };
+      }>;
+    };
+  }
+
+  export interface Response {
+    data: File[];
+    error?: errors.ApplicationError | errors.ValidationError;
+  }
+}
+
+/**
+ * GET /upload/ai-metadata-jobs/pending-count - Get count of images without metadata
+ *
+ * The counts are the bare response body, not wrapped in `{ data }`. Failures
+ * come back as a Strapi error response instead.
+ */
+export declare namespace GetAIMetadataPendingCount {
+  export interface Request {
+    query: {};
+  }
+
+  export interface Response {
+    imagesWithoutMetadataCount: number;
+    totalImages: number;
+  }
+}
+
+/**
+ * POST /upload/ai-metadata-jobs - Create a backfill job over every image missing metadata
+ *
+ * The created job, or a zero count when no image misses metadata, is the bare
+ * response body, not wrapped in `{ data }`. Failures come back as a Strapi
+ * error response instead.
+ */
+export declare namespace CreateAIMetadataJob {
+  export interface Request {
+    body: {};
+  }
+
+  export type Response =
+    | {
+        jobId: number;
+        status: 'pending';
+      }
+    | {
+        count: 0;
+        message: string;
+      };
+}
+
+/**
+ * POST /upload/actions/generate-ai-metadata - Generate AI metadata for selected files
+ *
+ * Synchronous (no job): generates and persists alt text / caption for the given
+ * files and reports the outcome per file. Non-images are `skipped`; ids that no
+ * longer exist and files whose generation failed are reported as `error` rather
+ * than failing the whole request.
+ */
+export declare namespace GenerateAIMetadata {
+  export type FileStatus = 'success' | 'skipped' | 'error';
+
+  export interface FileResult {
+    id: number;
+    status: FileStatus;
+    error?: string;
+  }
+
+  export interface Request {
+    body: {
+      fileIds: number[];
+    };
+  }
+
+  export interface Response {
+    data: FileResult[];
+    error?: errors.ApplicationError | errors.ValidationError;
+  }
+}
+
+/** User object returned when createdBy is populated (GET /upload/files/:id) */
+export interface PopulatedCreatedBy {
+  id: number;
+  firstname?: string;
+  lastname?: string;
+  username?: string | null;
+  email?: string;
+}
+
+export type AssetWithPopulatedCreatedBy = Omit<File, 'createdBy'> & {
+  createdBy?: PopulatedCreatedBy | null;
+};

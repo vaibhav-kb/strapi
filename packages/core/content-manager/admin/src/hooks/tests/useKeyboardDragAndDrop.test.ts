@@ -4,6 +4,14 @@ import { act, renderHook } from '@testing-library/react';
 
 import { useKeyboardDragAndDrop } from '../useKeyboardDragAndDrop';
 
+/**
+ * Each key press is wrapped in `act()`, not `waitFor()`. The hook keeps `isSelected` in state, so
+ * a press only works if it runs on the handler from the render the previous press caused.
+ * `renderHook` hands that handler to `result.current` from a `useEffect`. `act()` flushes the render
+ * and that effect before it returns. `waitFor()` does not: when the render takes longer than React
+ * Scheduler's 5ms frame (a loaded CI runner, coverage), the effect lands after `waitFor` resolves
+ * and the next press runs on the stale handler.
+ */
 describe('useKeyboardDragAndDrop', () => {
   const event = (key: string) =>
     ({
@@ -33,6 +41,7 @@ describe('useKeyboardDragAndDrop', () => {
 
       act(() => {
         result.current(event(' '));
+        result.current(event('Enter'));
       });
 
       expect(onGrabItem).toHaveBeenCalledWith(0);

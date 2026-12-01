@@ -1,6 +1,5 @@
 import { pruneSchema } from '@graphql-tools/utils';
 import { makeSchema } from 'nexus';
-import { prop, startsWith } from 'lodash/fp';
 import type * as Nexus from 'nexus';
 import type { Core, Struct } from '@strapi/types';
 
@@ -33,6 +32,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
   let registry: any;
   // Builders Instances
   let builders: any;
+  // Cached set of built-in query fields (populated at bootstrap)
+  let builtInQueryFields: Set<string> = new Set();
 
   const buildSchema = () => {
     const isShadowCRUDEnabled = !!config('shadowCRUD');
@@ -102,7 +103,19 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     return prunedNexusSchema;
   };
 
+  const getBuiltInQueryFields = () => builtInQueryFields;
+
+  const isBuiltInQueryField = (fieldName: string) =>
+    builtInQueryFields.has(fieldName) || fieldName.endsWith('_connection');
+
   const buildMergedSchema = ({ registry }: { registry: TypeRegistry }) => {
+    // Capture the built-in (shadow CRUD) query fields from a schema built with only the
+    // registry's own types, before any extension-registered types/typeDefs are merged in,
+    // so isBuiltInQueryField can tell shadow CRUD fields apart from custom extension resolvers.
+    const shadowCRUDSchema = makeSchema({ types: [registry.definitions] });
+    const shadowCRUDQueryFields = shadowCRUDSchema.getQueryType()?.getFields() ?? {};
+    builtInQueryFields = new Set(Object.keys(shadowCRUDQueryFields));
+
     // Here we extract types, plugins & typeDefs from a temporary generated
     // extension since there won't be any addition allowed after schemas generation
     const { types, typeDefs = [] } = extensionService.generate({ typeRegistry: registry });
@@ -130,8 +143,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
     // Disable Shadow CRUD for admin content types
     contentTypes
-      .map(prop('uid'))
-      .filter(startsWith('admin::'))
+      .map((contentType) => contentType.uid)
+      .filter((uid) => uid.startsWith('admin::'))
       .forEach((uid) => extensionService.shadowCRUD(uid).disable());
 
     const contentTypesWithShadowCRUD = contentTypes.filter((ct) =>
@@ -172,12 +185,12 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
 
       // Generate & register single type's definition
       if (kind === 'singleType') {
-        registerSingleType(contentType as Struct.SingleTypeSchema, registerOptions);
+        registerSingleType(contentType, registerOptions);
       }
 
       // Generate & register collection type's definition
       else if (kind === 'collectionType') {
-        registerCollectionType(contentType as Struct.CollectionTypeSchema, registerOptions);
+        registerCollectionType(contentType, registerOptions);
       }
     }
   };
@@ -192,5 +205,5 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     }
   };
 
-  return { buildSchema };
+  return { buildSchema, getBuiltInQueryFields, isBuiltInQueryField };
 };

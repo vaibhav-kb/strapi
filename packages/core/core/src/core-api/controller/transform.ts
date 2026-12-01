@@ -1,5 +1,6 @@
-import { isNil, isPlainObject } from 'lodash/fp';
+import { isPlainObject } from 'lodash';
 import type { UID, Struct, Data } from '@strapi/types';
+import { async } from '@strapi/utils';
 
 type TransformedEntry = {
   id: string;
@@ -32,16 +33,18 @@ interface TransformOptions {
    * @deprecated this option is deprecated and will be removed in the next major version
    */
   useJsonAPIFormat?: boolean;
+  encodeSourceMaps?: boolean;
 }
 
-const transformResponse = (
+const transformResponse = async (
   resource: any,
   meta: unknown = {},
   opts: TransformOptions = {
     useJsonAPIFormat: false,
+    encodeSourceMaps: false,
   }
 ) => {
-  if (isNil(resource)) {
+  if (resource == null) {
     return resource;
   }
 
@@ -49,8 +52,20 @@ const transformResponse = (
     throw new Error('Entry must be an object or an array of objects');
   }
 
+  // Transform pipeline functions
+  const applyJsonApiFormat = async (data: any) =>
+    opts.useJsonAPIFormat ? transformEntry(data, opts?.contentType) : data;
+
+  const applySourceMapEncoding = async (data: any) =>
+    opts.encodeSourceMaps && opts.contentType
+      ? strapi.get('content-source-maps').encodeSourceMaps({ data, schema: opts.contentType })
+      : data;
+
+  // Process data through transformation pipeline
+  const data = await async.pipe(applyJsonApiFormat, applySourceMapEncoding)(resource);
+
   return {
-    data: opts.useJsonAPIFormat ? transformEntry(resource, opts?.contentType) : resource,
+    data,
     meta,
   };
 };
@@ -69,7 +84,7 @@ function transformComponent(
 
   const res = transformEntry(data, component);
 
-  if (isNil(res)) {
+  if (res == null) {
     return res;
   }
 
@@ -85,7 +100,7 @@ function transformEntry(
   entry: Entry | Entry[] | null,
   type?: Struct.Schema
 ): TransformedEntry | TransformedEntry[] | null {
-  if (isNil(entry)) {
+  if (entry == null) {
     return entry;
   }
 
@@ -112,7 +127,7 @@ function transformEntry(
     } else if (attribute && attribute.type === 'component' && isEntry(property)) {
       attributeValues[key] = transformComponent(property, strapi.components[attribute.component]);
     } else if (attribute && attribute.type === 'dynamiczone' && isDZEntries(property)) {
-      if (isNil(property)) {
+      if (property == null) {
         attributeValues[key] = property;
       }
 

@@ -1,9 +1,5 @@
-/* eslint-disable testing-library/no-node-access */
-/* eslint-disable check-file/filename-naming-convention */
-
 import * as React from 'react';
 
-import { within } from '@testing-library/react';
 import { act, render, screen } from '@tests/utils';
 import { type Descendant, type Editor, type Location, createEditor, Transforms } from 'slate';
 import { Slate, withReact, ReactEditor } from 'slate-react';
@@ -101,6 +97,7 @@ const Wrapper = ({
         name="blocks"
         setLiveText={jest.fn()}
         isExpandedMode={false}
+        flushPendingFormSync={jest.fn()}
       >
         {children}
       </BlocksEditorProvider>
@@ -147,7 +144,7 @@ describe('BlocksToolbar', () => {
   });
 
   it('checks if a mixed selected content shows only one option selected in the dropdown when you select only part of the content', async () => {
-    setup(mixedInitialValue);
+    const { user } = setup(mixedInitialValue);
 
     // Set the selection to cover the second and third row
     await select({
@@ -157,8 +154,12 @@ describe('BlocksToolbar', () => {
 
     // The dropdown should show only one option selected which is the block content in the second row
     const blocksDropdown = screen.getByRole('combobox', { name: /Select a block/i });
-    expect(within(blocksDropdown).getByText(/text/i)).toBeInTheDocument();
-    expect(within(blocksDropdown).queryByText(/heading/i)).not.toBeInTheDocument();
+    await user.click(blocksDropdown);
+    expect(screen.getByRole('option', { name: /text/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('option', { name: /heading 1/i })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
   });
 
   it('toggles the modifiers on a selection', async () => {
@@ -527,7 +528,7 @@ describe('BlocksToolbar', () => {
   });
 
   it('only shows one option selected in the dropdown when mixed content is selected', async () => {
-    setup(mixedInitialValue);
+    const { user } = setup(mixedInitialValue);
 
     // Set the selection to cover the first and second
     await select({
@@ -537,7 +538,12 @@ describe('BlocksToolbar', () => {
 
     // The dropdown should show only one option selected which is the block content in the first row
     const blocksDropdown = screen.getByRole('combobox', { name: /Select a block/i });
-    expect(within(blocksDropdown).getByText(/heading 1/i)).toBeInTheDocument();
+    await user.click(blocksDropdown);
+    expect(screen.getByRole('option', { name: /heading 1/i })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(screen.getByRole('option', { name: /text/i })).toHaveAttribute('aria-selected', 'false');
   });
 
   it('splits the parent list when converting a list item to another type', async () => {
@@ -633,7 +639,7 @@ describe('BlocksToolbar', () => {
     ]);
   });
 
-  it('creates a new node when selecting a block if there is no selection', async () => {
+  it('converts the last block when selecting a block type if there is no selection', async () => {
     const { user } = setup([
       {
         type: 'paragraph',
@@ -641,27 +647,18 @@ describe('BlocksToolbar', () => {
       },
     ]);
 
-    // Convert selection to a code block
+    // Toolbar steals focus (clears selection); convert the existing content, don't insert empty
     const blocksDropdown = screen.getByRole('combobox', { name: /Select a block/i });
     await user.click(blocksDropdown);
     await user.click(screen.getByRole('option', { name: 'Quote' }));
 
     expect(baseEditor.children).toEqual([
       {
-        type: 'paragraph',
-        children: [
-          {
-            type: 'text',
-            text: 'Some paragraph',
-          },
-        ],
-      },
-      {
         type: 'quote',
         children: [
           {
             type: 'text',
-            text: '',
+            text: 'Some paragraph',
           },
         ],
       },
@@ -830,7 +827,7 @@ describe('BlocksToolbar', () => {
   });
 
   it('should disable the modifiers buttons when the selection is inside an image', async () => {
-    setup(imageInitialValue);
+    const { user } = setup(imageInitialValue);
 
     await select({
       anchor: { path: [0, 0], offset: 0 },
@@ -839,7 +836,8 @@ describe('BlocksToolbar', () => {
 
     // The dropdown should show only one option selected which is the image
     const blocksDropdown = screen.getByRole('combobox', { name: /Select a block/i });
-    expect(within(blocksDropdown).getByText(/image/i)).toBeInTheDocument();
+    await user.click(blocksDropdown);
+    expect(screen.getByRole('option', { name: /image/i })).toHaveAttribute('aria-selected', 'true');
 
     const linkButton = screen.getByLabelText(/link/i);
     expect(linkButton).toBeDisabled();

@@ -59,9 +59,7 @@ const EditPage = () => {
     MagicLinkCE,
     async () =>
       (
-        await import(
-          '../../../../../../ee/admin/src/pages/SettingsPage/pages/Users/components/MagicLinkEE'
-        )
+        await import('../../../../../../ee/admin/src/pages/SettingsPage/pages/Users/components/MagicLinkEE')
       ).MagicLinkEE
   );
   const {
@@ -191,6 +189,7 @@ const EditPage = () => {
                     startIcon={<Check />}
                     loading={isSubmitting}
                     type="submit"
+                    fullWidth
                   >
                     {formatMessage({ id: 'global.save', defaultMessage: 'Save' })}
                   </Button>
@@ -205,7 +204,12 @@ const EditPage = () => {
                     name: getDisplayName(initialData),
                   }
                 )}
-                navigationAction={<BackButton fallback="../users" />}
+                navigationAction={
+                  // The back link for mobile works differently; it is placed higher up in the DOM.
+                  <Box display={{ initial: 'none', medium: 'block' }}>
+                    <BackButton fallback="../users" />
+                  </Box>
+                }
               />
               <Layouts.Content>
                 {user?.registrationToken && (
@@ -236,7 +240,8 @@ const EditPage = () => {
                             return (
                               <Grid.Item
                                 key={field.name}
-                                col={size}
+                                m={size}
+                                xs={12}
                                 direction="column"
                                 alignItems="stretch"
                               >

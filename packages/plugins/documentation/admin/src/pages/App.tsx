@@ -1,4 +1,3 @@
-/* eslint-disable import/no-default-export */
 import * as React from 'react';
 
 import {
@@ -71,10 +70,6 @@ const App = () => {
       });
   };
 
-  const handleShowConfirmDelete = () => {
-    setShowConfirmDelete(!showConfirmDelete);
-  };
-
   const handleConfirmDelete = async () => {
     if (!versionToDelete) {
       // nothing to delete
@@ -135,6 +130,7 @@ const App = () => {
               disabled={!allowedActions.canRead || !data?.currentVersion || !data?.prefix}
               href={createDocumentationHref(`${data?.prefix}/v${data?.currentVersion}`)}
               startIcon={<Show />}
+              fullWidth
             >
               {formatMessage({
                 id: getTrad('pages.PluginPage.Button.open'),

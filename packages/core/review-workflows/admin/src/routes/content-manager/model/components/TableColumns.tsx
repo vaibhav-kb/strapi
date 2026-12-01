@@ -6,12 +6,10 @@ import { getStageColorByHex } from '../../../../utils/colors';
 import { getDisplayName } from '../../../../utils/users';
 
 interface StageColumnProps {
-  documentId?: string;
-  id?: number;
   strapi_stage?: {
     color?: string;
     name: string;
-  };
+  } | null;
 }
 
 const StageColumn = (props: StageColumnProps) => {
@@ -37,8 +35,6 @@ const StageColumn = (props: StageColumnProps) => {
 };
 
 interface AssigneeColumnProps {
-  documentId?: string;
-  id?: number;
   strapi_assignee?: Pick<
     SanitizedAdminUser,
     'firstname' | 'lastname' | 'username' | 'email'

@@ -2,59 +2,82 @@ import * as React from 'react';
 
 import {
   Page,
-  Blocker,
   Form,
-  useForm,
   useRBAC,
   useNotification,
   useQueryParams,
+  tours,
+  Layouts,
+  useIsDesktop,
+  useIsMobile,
 } from '@strapi/admin/strapi-admin';
-import { Grid, Main, Tabs } from '@strapi/design-system';
+import { Grid, Tabs, Box, ScrollArea } from '@strapi/design-system';
 import { useIntl } from 'react-intl';
 import { useLocation, useParams } from 'react-router-dom';
 import { styled } from 'styled-components';
 
+import { ActionsDrawer } from '../../components/ActionsDrawer';
 import { SINGLE_TYPES } from '../../constants/collections';
 import { PERMISSIONS } from '../../constants/plugin';
 import { DocumentRBAC, useDocumentRBAC } from '../../features/DocumentRBAC';
+import { I18nSharedFieldsLock } from '../../features/I18nSharedFieldsLock';
 import { useDoc, type UseDocument } from '../../hooks/useDocument';
 import { useDocumentLayout } from '../../hooks/useDocumentLayout';
 import { useLazyComponents } from '../../hooks/useLazyComponents';
 import { useOnce } from '../../hooks/useOnce';
+import {
+  PersistentQueryConfig,
+  usePersistentPartialQueryParams,
+} from '../../hooks/usePersistentQueryParams';
 import { getTranslation } from '../../utils/translations';
 import { createYupSchema } from '../../utils/validation';
 
+import { Blocker } from './components/Blocker';
 import { FormLayout } from './components/FormLayout';
 import { Header } from './components/Header';
-import { Panels } from './components/Panels';
+import { Panels, PanelsProvider, usePanelsContext, ActionsPanelContent } from './components/Panels';
+import { handleInvisibleAttributes } from './utils/data';
+import { getPublishValidationErrors } from './utils/forms';
 
 /* -------------------------------------------------------------------------------------------------
  * EditViewPage
  * -----------------------------------------------------------------------------------------------*/
 
-// Needs to be wrapped in a component to have access to the form context via a hook.
-// Using the Form component's render prop instead would cause unnecessary re-renders of Form children
-const BlockerWrapper = () => {
-  const resetForm = useForm('BlockerWrapper', (state) => state.resetForm);
-
-  // We reset the form to the published version to avoid errors like – https://strapi-inc.atlassian.net/browse/CONTENT-2284
-  return <Blocker onProceed={resetForm} />;
-};
-
 const EditViewPage = () => {
   const location = useLocation();
   const [
     {
-      query: { status },
+      query: { status, plugins },
     },
     setQuery,
-  ] = useQueryParams<{ status: 'draft' | 'published' }>({
+  ] = useQueryParams<{
+    status: 'draft' | 'published';
+    plugins?: { i18n?: { locale?: string } };
+  }>({
     status: 'draft',
   });
+
+  const activeLocale = plugins?.i18n?.locale;
   const { formatMessage } = useIntl();
   const { toggleNotification } = useNotification();
+  const isDesktop = useIsDesktop();
+  const isMobile = useIsMobile();
+  const visiblePanels = usePanelsContext('Panels', (s) => s.visiblePanels);
+  const drawerHasContent = visiblePanels.length > 0;
 
-  const doc = useDoc();
+  const persistentQueryConfigs: PersistentQueryConfig = React.useMemo(
+    () => ({
+      STRAPI_LOCALE: {
+        paths: ['plugins.i18n.locale'],
+        scoped: false,
+      },
+    }),
+    []
+  );
+
+  const { isHydrated } = usePersistentPartialQueryParams(persistentQueryConfigs);
+
+  const doc = useDoc({ skip: !isHydrated });
   const {
     document,
     meta,
@@ -108,11 +131,13 @@ const EditViewPage = () => {
 
   const { isLazyLoading } = useLazyComponents([]);
 
-  const isLoading = isLoadingActionsRBAC || isLoadingDocument || isLoadingLayout || isLazyLoading;
+  const isLoading = !isHydrated || isLoadingDocument || isLoadingLayout || isLazyLoading;
 
   const initialValues = getInitialFormValues(isCreatingDocument);
+  // Remount (key) so unlock cannot flash on the next locale/document before the effect runs.
+  const sharedFieldsLockKey = `${id ?? 'create'}:${activeLocale ?? 'default'}`;
 
-  if (isLoading && !document?.documentId) {
+  if (isLoadingActionsRBAC || (isLoading && !document?.documentId)) {
     return <Page.Loading />;
   }
 
@@ -126,88 +151,158 @@ const EditViewPage = () => {
     }
   };
 
-  const validateSync = (values: Record<string, unknown>, options: Record<string, string>) => {
-    const yupSchema = createYupSchema(schema?.attributes, components, {
-      status,
-      ...options,
-    });
-
-    return yupSchema.validateSync(values, { abortEarly: false });
-  };
-
   return (
-    <Main paddingLeft={10} paddingRight={10}>
+    <Page.Main>
       <Page.Title>{pageTitle}</Page.Title>
-      <Form
-        disabled={hasDraftAndPublished && status === 'published'}
-        initialValues={initialValues}
-        method={isCreatingDocument ? 'POST' : 'PUT'}
-        validate={(values: Record<string, unknown>, options: Record<string, string>) => {
-          const yupSchema = createYupSchema(schema?.attributes, components, {
-            status,
-            ...options,
-          });
+      <I18nSharedFieldsLock key={sharedFieldsLockKey}>
+        {isSingleType && (
+          <tours.contentManager.Introduction>
+            {/* Invisible Anchor */}
+            <Box />
+          </tours.contentManager.Introduction>
+        )}
+        <Form
+          key={`${collectionType}:${model}:${id ?? 'create'}:${activeLocale ?? 'default'}`}
+          disabled={hasDraftAndPublished && status === 'published'}
+          initialValues={initialValues}
+          method={isCreatingDocument ? 'POST' : 'PUT'}
+          validate={(values: Record<string, unknown>, options: Record<string, string>) => {
+            // removes hidden fields from the validation
+            // this is necessary because the yup schema doesn't know about the visibility conditions
+            // and we don't want to validate fields that are not visible
+            const { data: cleanedValues, removedAttributes } = handleInvisibleAttributes(values, {
+              schema,
+              initialValues,
+              components,
+            });
 
-          return yupSchema.validate(values, { abortEarly: false });
-        }}
-        initialErrors={location?.state?.forceValidation ? validateSync(initialValues, {}) : {}}
-      >
-        <>
-          <Header
-            isCreating={isCreatingDocument}
-            status={hasDraftAndPublished ? getDocumentStatus(document, meta) : undefined}
-            title={pageTitle}
-          />
-          <Tabs.Root variant="simple" value={status} onValueChange={handleTabChange}>
-            <Tabs.List
-              aria-label={formatMessage({
-                id: getTranslation('containers.edit.tabs.label'),
-                defaultMessage: 'Document status',
-              })}
-            >
-              {hasDraftAndPublished ? (
+            const yupSchema = createYupSchema(schema?.attributes, components, {
+              status,
+              removedAttributes,
+              ...options,
+            });
+
+            return yupSchema.validate(cleanedValues, { abortEarly: false });
+          }}
+          initialErrors={
+            location?.state?.forceValidation
+              ? getPublishValidationErrors(initialValues, { schema, components })
+              : {}
+          }
+        >
+          <>
+            <Header
+              isCreating={isCreatingDocument}
+              status={hasDraftAndPublished ? getDocumentStatus(document, meta) : undefined}
+              title={pageTitle}
+            />
+            <Layouts.Content>
+              <Tabs.Root variant="simple" value={status} onValueChange={handleTabChange}>
+                <Tabs.List
+                  aria-label={formatMessage({
+                    id: getTranslation('containers.edit.tabs.label'),
+                    defaultMessage: 'Document status',
+                  })}
+                >
+                  {hasDraftAndPublished ? (
+                    <>
+                      <StatusTab value="draft">
+                        {formatMessage({
+                          id: getTranslation('containers.edit.tabs.draft'),
+                          defaultMessage: 'draft',
+                        })}
+                      </StatusTab>
+                      <StatusTab
+                        disabled={!meta || meta.availableStatus.length === 0}
+                        value="published"
+                      >
+                        {formatMessage({
+                          id: getTranslation('containers.edit.tabs.published'),
+                          defaultMessage: 'published',
+                        })}
+                      </StatusTab>
+                    </>
+                  ) : null}
+                </Tabs.List>
+                <Grid.Root
+                  paddingTop={{
+                    initial: 6,
+                    medium: 4,
+                    large: 8,
+                  }}
+                  gap={4}
+                >
+                  <Grid.Item col={9} xs={12} direction="column" alignItems="stretch">
+                    <Tabs.Content value="draft">
+                      <tours.contentManager.Fields>
+                        <Box />
+                      </tours.contentManager.Fields>
+                      <FormLayout layout={layout} document={doc} hasBackground={!isMobile} />
+                    </Tabs.Content>
+                    <Tabs.Content value="published">
+                      <FormLayout layout={layout} document={doc} hasBackground={!isMobile} />
+                    </Tabs.Content>
+                  </Grid.Item>
+                  {isDesktop && (
+                    <Grid.Item col={3} direction="column" alignItems="stretch">
+                      <StickyPanels>
+                        <Panels actionsOnly />
+                        <ScrollingPanels>
+                          <Panels withActions={false} />
+                        </ScrollingPanels>
+                      </StickyPanels>
+                    </Grid.Item>
+                  )}
+                </Grid.Root>
+              </Tabs.Root>
+              {!isDesktop && (
                 <>
-                  <StatusTab value="draft">
-                    {formatMessage({
-                      id: getTranslation('containers.edit.tabs.draft'),
-                      defaultMessage: 'draft',
-                    })}
-                  </StatusTab>
-                  <StatusTab
-                    disabled={!meta || meta.availableStatus.length === 0}
-                    value="published"
-                  >
-                    {formatMessage({
-                      id: getTranslation('containers.edit.tabs.published'),
-                      defaultMessage: 'published',
-                    })}
-                  </StatusTab>
+                  <ActionsDrawer.Root hasContent={drawerHasContent} hasSideNav>
+                    <ActionsDrawer.Overlay />
+                    <ActionsDrawer.Header>
+                      <ActionsPanelContent />
+                    </ActionsDrawer.Header>
+                    <ActionsDrawer.Content>
+                      <Panels withActions={false} />
+                    </ActionsDrawer.Content>
+                  </ActionsDrawer.Root>
                 </>
-              ) : null}
-            </Tabs.List>
-            <Grid.Root paddingTop={8} gap={4}>
-              <Grid.Item col={9} s={12} direction="column" alignItems="stretch">
-                <Tabs.Content value="draft">
-                  <FormLayout layout={layout} document={doc} />
-                </Tabs.Content>
-                <Tabs.Content value="published">
-                  <FormLayout layout={layout} document={doc} />
-                </Tabs.Content>
-              </Grid.Item>
-              <Grid.Item col={3} s={12} direction="column" alignItems="stretch">
-                <Panels />
-              </Grid.Item>
-            </Grid.Root>
-          </Tabs.Root>
-          <BlockerWrapper />
-        </>
-      </Form>
-    </Main>
+              )}
+            </Layouts.Content>
+            <Blocker />
+          </>
+        </Form>
+      </I18nSharedFieldsLock>
+    </Page.Main>
   );
 };
 
 const StatusTab = styled(Tabs.Trigger)`
   text-transform: uppercase;
+`;
+
+const StickyPanels = styled.div`
+  position: sticky;
+  top: ${({ theme }) => theme.spaces[4]};
+  max-height: calc(100dvh - 2 * ${({ theme }) => theme.spaces[4]});
+  margin-bottom: calc(${({ theme }) => theme.spaces[4]} - ${({ theme }) => theme.spaces[10]});
+  display: flex;
+  flex-direction: column;
+  gap: ${({ theme }) => theme.spaces[2]};
+`;
+
+const ScrollingPanels = styled(ScrollArea)`
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+
+  [data-radix-scroll-area-viewport] {
+    position: relative;
+  }
+
+  [data-radix-scroll-area-viewport] > div {
+    display: block !important;
+  }
 `;
 
 /**
@@ -271,7 +366,9 @@ const ProtectedEditViewPage = () => {
     <Page.Protect permissions={permissions}>
       {({ permissions }) => (
         <DocumentRBAC permissions={permissions}>
-          <EditViewPage />
+          <PanelsProvider>
+            <EditViewPage />
+          </PanelsProvider>
         </DocumentRBAC>
       )}
     </Page.Protect>

@@ -1,107 +1,85 @@
 import type { Core, Modules, UID } from '@strapi/types';
 import { contentTypes } from '@strapi/utils';
 
-import { omit, castArray } from 'lodash/fp';
-
-import { scheduleJob } from 'node-schedule';
+import { omit, castArray } from 'lodash';
 
 import { getService } from '../utils';
 import { FIELDS_TO_IGNORE, HISTORY_VERSION_UID } from '../constants';
 
 import type { CreateHistoryVersion } from '../../../../shared/contracts/history-versions';
-import { createServiceUtils } from './utils';
+import { createServiceUtils, type HistoryOrigin, type RequestContext } from './utils';
 
 /**
- * Filters out actions that should not create a history version.
- */
-const shouldCreateHistoryVersion = (
-  context: Modules.Documents.Middleware.Context
-): context is Modules.Documents.Middleware.Context & {
-  action: 'create' | 'update' | 'clone' | 'publish' | 'unpublish' | 'discardDraft';
-  contentType: UID.CollectionType;
-} => {
-  // Ignore requests that are not related to the content manager
-  if (!strapi.requestContext.get()?.request.url.startsWith('/content-manager')) {
-    return false;
-  }
-
-  // NOTE: cannot do type narrowing with array includes
-  if (
-    context.action !== 'create' &&
-    context.action !== 'update' &&
-    context.action !== 'clone' &&
-    context.action !== 'publish' &&
-    context.action !== 'unpublish' &&
-    context.action !== 'discardDraft'
-  ) {
-    return false;
-  }
-
-  /**
-   * When a document is published, the draft version of the document is also updated.
-   * It creates confusion for users because they see two history versions each publish action.
-   * To avoid this, we silence the update action during a publish request,
-   * so that they only see the published version of the document in the history.
-   */
-  if (
-    context.action === 'update' &&
-    strapi.requestContext.get()?.request.url.endsWith('/actions/publish')
-  ) {
-    return false;
-  }
-
-  // Ignore content types not created by the user
-  if (!context.contentType.uid.startsWith('api::')) {
-    return false;
-  }
-
-  return true;
-};
-
-/**
- * Returns the content type schema (and its components schemas).
+ * Returns the content type schema.
  * Used to determine if changes were made in the content type builder since a history version was created.
  * And therefore which fields can be restored and which cannot.
  */
 const getSchemas = (uid: UID.CollectionType) => {
   const attributesSchema = strapi.getModel(uid).attributes;
 
-  // TODO: Handle nested components
-  const componentsSchemas = Object.keys(attributesSchema).reduce(
-    (currentComponentSchemas, key) => {
-      const fieldSchema = attributesSchema[key];
-
-      if (fieldSchema.type === 'component') {
-        const componentSchema = strapi.getModel(fieldSchema.component).attributes;
-        return {
-          ...currentComponentSchemas,
-          [fieldSchema.component]: componentSchema,
-        };
-      }
-
-      // Ignore anything that's not a component
-      return currentComponentSchemas;
-    },
-    {} as CreateHistoryVersion['componentsSchemas']
-  );
-
   return {
-    schema: omit(FIELDS_TO_IGNORE, attributesSchema) as CreateHistoryVersion['schema'],
-    componentsSchemas,
+    schema: omit(attributesSchema, FIELDS_TO_IGNORE) as CreateHistoryVersion['schema'],
   };
 };
 
 const createLifecyclesService = ({ strapi }: { strapi: Core.Strapi }) => {
   const state: {
-    deleteExpiredJob: ReturnType<typeof scheduleJob> | null;
     isInitialized: boolean;
   } = {
-    deleteExpiredJob: null,
     isInitialized: false,
   };
 
   const serviceUtils = createServiceUtils({ strapi });
   const { persistTablesWithPrefix } = strapi.service('admin::persist-tables');
+
+  /**
+   * Filters out actions that should not create a history version.
+   */
+  const shouldCreateHistoryVersion = (
+    context: Modules.Documents.Middleware.Context,
+    requestContext: RequestContext | undefined,
+    origin: HistoryOrigin
+  ): context is Modules.Documents.Middleware.Context & {
+    action: 'create' | 'update' | 'clone' | 'publish' | 'unpublish' | 'discardDraft';
+    contentType: UID.CollectionType;
+  } => {
+    // NOTE: cannot do type narrowing with array includes
+    if (
+      context.action !== 'create' &&
+      context.action !== 'update' &&
+      context.action !== 'clone' &&
+      context.action !== 'publish' &&
+      context.action !== 'unpublish' &&
+      context.action !== 'discardDraft'
+    ) {
+      return false;
+    }
+
+    /**
+     * When a document is published, the draft version of the document is also updated.
+     * It creates confusion for users because they see two history versions each publish action.
+     * To avoid this, we silence the update action during a publish request,
+     * so that they only see the published version of the document in the history.
+     */
+    if (
+      context.action === 'update' &&
+      requestContext?.request.url.split('?')[0].endsWith('/actions/publish')
+    ) {
+      return false;
+    }
+
+    // Ignore content types not created by the user
+    if (!context.contentType.uid.startsWith('api::')) {
+      return false;
+    }
+
+    // Ignore Content API writes when the user turned history off for them
+    if (origin.source === 'content-api' && !serviceUtils.isContentApiHistoryEnabled()) {
+      return false;
+    }
+
+    return true;
+  };
 
   return {
     async bootstrap() {
@@ -114,9 +92,11 @@ const createLifecyclesService = ({ strapi }: { strapi: Core.Strapi }) => {
       await persistTablesWithPrefix('strapi_history_versions');
 
       strapi.documents.use(async (context, next) => {
+        const requestContext = strapi.requestContext.get();
+        const origin = serviceUtils.resolveHistoryOrigin(requestContext);
         const result = (await next()) as any;
 
-        if (!shouldCreateHistoryVersion(context)) {
+        if (origin === null || !shouldCreateHistoryVersion(context, requestContext, origin)) {
           return result;
         }
 
@@ -152,22 +132,48 @@ const createLifecyclesService = ({ strapi }: { strapi: Core.Strapi }) => {
           populate: serviceUtils.getDeepPopulate(uid, true /* use database syntax */),
         });
 
+        let author: CreateHistoryVersion['author'] = null;
+        if (origin.author !== null) {
+          // TODO v6: store the author `id` and remove this extra query.
+          // See discussion in https://github.com/strapi/strapi/pull/28554#issuecomment-6826618574.
+          const authorDocumentId = await serviceUtils.findAuthorDocumentId(origin.author);
+          if (authorDocumentId === null) {
+            return result;
+          }
+
+          author = {
+            type: origin.author.type,
+            model: origin.author.model,
+            id: authorDocumentId,
+          };
+        }
+
         await strapi.db.transaction(async ({ onCommit }) => {
           // .createVersion() is executed asynchronously,
           // onCommit prevents creating a history version
           // when the transaction has already been committed
           onCommit(async () => {
             for (const entry of localeEntries) {
-              const status = await serviceUtils.getVersionStatus(uid, entry);
+              try {
+                const status = await serviceUtils.getVersionStatus(uid, entry);
 
-              await getService(strapi, 'history').createVersion({
-                contentType: uid,
-                data: omit(FIELDS_TO_IGNORE, entry) as Modules.Documents.AnyDocument,
-                relatedDocumentId: documentId,
-                locale: entry.locale,
-                status,
-                ...schemas,
-              });
+                await getService(strapi, 'history').createVersion({
+                  contentType: uid,
+                  data: omit(entry, FIELDS_TO_IGNORE) as Modules.Documents.AnyDocument,
+                  relatedDocumentId: documentId,
+                  locale: entry.locale,
+                  status,
+                  ...schemas,
+                  source: origin.source,
+                  author,
+                });
+              } catch (error) {
+                strapi.log.error(`Failed to create a history version for ${uid}`, {
+                  documentId,
+                  locale: entry.locale,
+                  error,
+                });
+              }
             }
           });
         });
@@ -176,33 +182,55 @@ const createLifecyclesService = ({ strapi }: { strapi: Core.Strapi }) => {
       });
 
       // Schedule a job to delete expired history versions every day at midnight
-      state.deleteExpiredJob = scheduleJob('historyDaily', '0 0 * * *', () => {
-        const retentionDaysInMilliseconds = serviceUtils.getRetentionDays() * 24 * 60 * 60 * 1000;
-        const expirationDate = new Date(Date.now() - retentionDaysInMilliseconds);
+      strapi.cron.add({
+        deleteHistoryDaily: {
+          async task() {
+            const BATCH_SIZE = 1000;
 
-        strapi.db
-          .query(HISTORY_VERSION_UID)
-          .deleteMany({
-            where: {
-              created_at: {
-                $lt: expirationDate,
-              },
-            },
-          })
-          .catch((error) => {
-            if (error instanceof Error) {
-              strapi.log.error('Error deleting expired history versions', error.message);
-            }
-          });
+            const retentionDaysInMilliseconds =
+              serviceUtils.getRetentionDays() * 24 * 60 * 60 * 1000;
+            const expirationDate = new Date(Date.now() - retentionDaysInMilliseconds);
+
+            // Delete in batches of 1000 to avoid a single query that
+            // exhausts the DB connection pool and blocks other operations.
+            let deleted: number;
+            do {
+              // Fetch up to BATCH_SIZE expired IDs
+              const expiredVersions = await strapi.db.query(HISTORY_VERSION_UID).findMany({
+                select: ['id'],
+                where: {
+                  created_at: {
+                    $lt: expirationDate,
+                  },
+                },
+                limit: BATCH_SIZE,
+              });
+
+              const ids = expiredVersions.map((v: { id: number | string }) => v.id);
+              deleted = ids.length;
+
+              // Delete this batch by ID
+              if (deleted > 0) {
+                await strapi.db.query(HISTORY_VERSION_UID).deleteMany({
+                  where: {
+                    id: { $in: ids },
+                  },
+                });
+              }
+
+              // If we got a full batch, there are likely more rows to delete — loop again.
+              // If we got fewer, we've handled everything and can stop.
+            } while (deleted >= BATCH_SIZE);
+          },
+          options: '0 0 * * *',
+        },
       });
 
       state.isInitialized = true;
     },
 
     async destroy() {
-      if (state.deleteExpiredJob) {
-        state.deleteExpiredJob.cancel();
-      }
+      strapi.cron.remove('deleteHistoryDaily');
     },
   };
 };

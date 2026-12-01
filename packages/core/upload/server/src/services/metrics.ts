@@ -1,14 +1,28 @@
 import type { Core } from '@strapi/types';
+import { getService } from '../utils';
 
 const getProviderName = () => strapi.config.get('plugin::upload.provider', 'local');
 const isProviderPrivate = async () => strapi.plugin('upload').provider.isPrivate();
 
 export default ({ strapi }: { strapi: Core.Strapi }) => ({
+  async trackUsage(event: string, properties?: Record<string, any>) {
+    const isAiAvailable = getService('aiMetadataProvider').hasProvider();
+
+    return strapi.telemetry.send(event, {
+      ...properties,
+      eventProperties: {
+        ...properties?.eventProperties,
+        ...(isAiAvailable === true
+          ? { isAiMediaLibraryConfigured: await getService('aiMetadata').isEnabled() }
+          : {}),
+      },
+    });
+  },
   async sendUploadPluginMetrics() {
     const uploadProvider = getProviderName();
     const privateProvider = await isProviderPrivate();
 
-    strapi.telemetry.send('didInitializePluginUpload', {
+    await this.trackUsage('didInitializePluginUpload', {
       groupProperties: {
         uploadProvider,
         privateProvider,

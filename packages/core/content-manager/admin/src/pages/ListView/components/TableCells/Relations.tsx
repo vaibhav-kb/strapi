@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useQueryParams } from '@strapi/admin/strapi-admin';
 import { Typography, Loader, useNotifyAT, Menu } from '@strapi/design-system';
 import { useIntl } from 'react-intl';
 
@@ -17,9 +18,15 @@ import type { CellContentProps } from './CellContent';
 interface RelationSingleProps extends Pick<CellContentProps, 'mainField' | 'content'> {}
 
 const RelationSingle = ({ mainField, content }: RelationSingleProps) => {
+  const { formatMessage } = useIntl();
+  const emptyLabel = formatMessage({
+    id: 'content-manager.containers.empty-label',
+    defaultMessage: 'Untitled',
+  });
+
   return (
     <Typography maxWidth="50rem" textColor="neutral800" ellipsis>
-      {getRelationLabel(content, mainField)}
+      {getRelationLabel(content, mainField, emptyLabel)}
     </Typography>
   );
 };
@@ -28,17 +35,22 @@ const RelationSingle = ({ mainField, content }: RelationSingleProps) => {
  * RelationMultiple
  * -----------------------------------------------------------------------------------------------*/
 
-interface RelationMultipleProps
-  extends Pick<CellContentProps, 'mainField' | 'content' | 'name' | 'rowId'> {}
+interface RelationMultipleProps extends Pick<
+  CellContentProps,
+  'mainField' | 'content' | 'name' | 'rowId'
+> {}
 
-/**
- * TODO: fix this component – tracking issue https://strapi-inc.atlassian.net/browse/CONTENT-2184
- */
 const RelationMultiple = ({ mainField, content, rowId, name }: RelationMultipleProps) => {
   const { model } = useDoc();
   const { formatMessage } = useIntl();
+  const emptyLabel = formatMessage({
+    id: 'content-manager.containers.empty-label',
+    defaultMessage: 'Untitled',
+  });
   const { notifyStatus } = useNotifyAT();
   const [isOpen, setIsOpen] = React.useState(false);
+  const [{ query }] = useQueryParams<{ plugins?: { i18n?: { locale?: string } } }>();
+  const locale = query.plugins?.i18n?.locale;
 
   const [targetField] = name.split('.');
 
@@ -47,6 +59,7 @@ const RelationMultiple = ({ mainField, content, rowId, name }: RelationMultipleP
       model,
       id: rowId,
       targetField,
+      params: { locale },
     },
     {
       skip: !isOpen,
@@ -60,7 +73,7 @@ const RelationMultiple = ({ mainField, content, rowId, name }: RelationMultipleP
     if (data) {
       notifyStatus(
         formatMessage({
-          id: getTranslation('DynamicTable.relation-loaded'),
+          id: getTranslation('ListViewTable.relation-loaded'),
           defaultMessage: 'Relations have been loaded',
         })
       );
@@ -98,7 +111,7 @@ const RelationMultiple = ({ mainField, content, rowId, name }: RelationMultipleP
             {data.results.map((entry) => (
               <Menu.Item key={entry.documentId}>
                 <Typography maxWidth="50rem" ellipsis>
-                  {getRelationLabel(entry, mainField)}
+                  {getRelationLabel(entry, mainField, emptyLabel)}
                 </Typography>
               </Menu.Item>
             ))}

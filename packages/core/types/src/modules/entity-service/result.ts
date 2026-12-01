@@ -77,10 +77,10 @@ export type PaginatedResult<
  */
 export type GetValues<
   TSchemaUID extends UID.Schema,
-  TFields extends
-    Schema.AttributeNames<TSchemaUID> = Schema.NonPopulatableAttributeNames<TSchemaUID>,
-  TPopulate extends
-    Schema.AttributeNames<TSchemaUID> = Schema.PopulatableAttributeNames<TSchemaUID>,
+  TFields extends Schema.AttributeNames<TSchemaUID> =
+    Schema.NonPopulatableAttributeNames<TSchemaUID>,
+  TPopulate extends Schema.AttributeNames<TSchemaUID> =
+    Schema.PopulatableAttributeNames<TSchemaUID>,
 > = If<
   Constants.AreSchemaRegistriesExtended,
   Guard.Never<TFields | TPopulate, Schema.AttributeNames<TSchemaUID>> extends infer TKeys extends
@@ -129,19 +129,6 @@ type ParseStringFields<
   TSchemaUID extends UID.Schema,
   TFields extends Params.Fields.StringNotation<TSchemaUID>,
 > = TFields;
-// type C = MatchFirst<
-//   [
-//     [
-//       StrictEqual<TFields, Params.Fields.WildcardNotation>,
-//       Schema.NonPopulatableAttributeNames<TSchemaUID>
-//     ],
-//     // [Extends<TFields, Params.Fields.SingleAttribute<TSchemaUID>>, TFields]
-//     [
-//       Extends<TFields, `${string},${string}`>,
-//       Array.Values<String.Split<Extract<TFields, string>, ','>>
-//     ]
-//   ]
-// >;
 
 type ExtractPopulate<
   TSchemaUID extends UID.Schema,

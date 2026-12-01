@@ -7,7 +7,8 @@ import {
   ConfirmDialog,
   useNotification,
   InputRenderer as AdminInputRenderer,
-  InputProps,
+  type FormErrors,
+  type InputProps,
 } from '@strapi/admin/strapi-admin';
 import {
   Box,
@@ -24,7 +25,6 @@ import {
   VisuallyHidden,
   useComposedRefs,
   Menu,
-  MenuItem,
   Field,
   Dialog,
 } from '@strapi/design-system';
@@ -41,9 +41,16 @@ import { useDragAndDrop } from '../hooks/useDragAndDrop';
 
 import { AddStage } from './AddStage';
 
-interface WorkflowStage extends Pick<IStage, 'id' | 'name' | 'permissions' | 'color'> {
+interface WorkflowStage extends Pick<
+  IStage,
+  'id' | 'name' | 'fromPermissions' | 'toPermissions' | 'color'
+> {
   __temp_key__: string;
 }
+
+type WorkflowFormValues = {
+  stages: WorkflowStage[];
+};
 
 /* -------------------------------------------------------------------------------------------------
  * Stages
@@ -54,7 +61,7 @@ interface StagesProps {
   isCreating?: boolean;
 }
 
-const Stages = ({ canDelete = true, canUpdate = true, isCreating }: StagesProps) => {
+const Stages = ({ canDelete = true, canUpdate = true }: StagesProps) => {
   const { formatMessage } = useIntl();
   const { trackUsage } = useTracking();
   const addFieldRow = useForm('Stages', (state) => state.addFieldRow);
@@ -132,15 +139,20 @@ const Stage = ({
   canUpdate = false,
   stagesCount,
   name,
-  permissions,
+  fromPermissions,
+  toPermissions,
   color,
   defaultOpen,
 }: StageProps) => {
   const [liveText, setLiveText] = React.useState<string>();
   const { formatMessage } = useIntl();
   const { trackUsage } = useTracking();
-  const stageErrors = useForm('Stages', (state) => state.errors.stages as object[]);
-  const error = stageErrors?.[index];
+  const stageErrors = useForm(
+    'Stages',
+    (state) => (state.errors as FormErrors<WorkflowFormValues>).stages
+  );
+  const stageError = Array.isArray(stageErrors) ? stageErrors[index] : undefined;
+  const error = typeof stageError === 'object' && stageError !== null ? stageError : undefined;
   const addFieldRow = useForm('Stage', (state) => state.addFieldRow);
   const moveFieldRow = useForm('Stage', (state) => state.moveFieldRow);
   const removeFieldRow = useForm('Stage', (state) => state.removeFieldRow);
@@ -230,7 +242,7 @@ const Stage = ({
   }, [dragPreviewRef, index]);
 
   const handleCloneClick = () => {
-    addFieldRow('stages', { name, color, permissions });
+    addFieldRow('stages', { name, color, fromPermissions, toPermissions });
   };
 
   const id = React.useId();
@@ -281,21 +293,24 @@ const Stage = ({
                       <Menu.Content popoverPlacement="bottom-end" zIndex={2}>
                         <Menu.SubRoot>
                           {canUpdate && (
-                            <MenuItem onClick={handleCloneClick}>
+                            <Menu.Item onClick={handleCloneClick}>
                               {formatMessage({
                                 id: 'Settings.review-workflows.stage.delete',
                                 defaultMessage: 'Duplicate stage',
                               })}
-                            </MenuItem>
+                            </Menu.Item>
                           )}
 
                           {canDelete && (
-                            <DeleteMenuItem onClick={() => removeFieldRow('stages', index)}>
+                            <Menu.Item
+                              onClick={() => removeFieldRow('stages', index)}
+                              variant="danger"
+                            >
                               {formatMessage({
                                 id: 'Settings.review-workflows.stage.delete',
                                 defaultMessage: 'Delete',
                               })}
-                            </DeleteMenuItem>
+                            </Menu.Item>
                           )}
                         </Menu.SubRoot>
                       </Menu.Content>
@@ -339,7 +354,7 @@ const Stage = ({
                   {
                     disabled: !canUpdate,
                     label: formatMessage({
-                      id: 'content-manager.reviewWorkflows.stage.color',
+                      id: 'review-workflows.stage.color',
                       defaultMessage: 'Color',
                     }),
                     name: `stages.${index}.color`,
@@ -351,9 +366,9 @@ const Stage = ({
                     disabled: !canUpdate,
                     label: formatMessage({
                       id: 'Settings.review-workflows.stage.permissions.label',
-                      defaultMessage: 'Roles that can change this stage',
+                      defaultMessage: 'Roles that can change from this stage',
                     }),
-                    name: `stages.${index}.permissions`,
+                    name: `stages.${index}.fromPermissions`,
                     placeholder: formatMessage({
                       id: 'Settings.review-workflows.stage.permissions.placeholder',
                       defaultMessage: 'Select a role',
@@ -362,8 +377,29 @@ const Stage = ({
                     size: 6,
                     type: 'permissions' as const,
                   },
+                  {
+                    disabled: !canUpdate,
+                    label: formatMessage({
+                      id: 'Settings.review-workflows.stage.toPermissions.label',
+                      defaultMessage: 'Roles that can move content to this stage',
+                    }),
+                    name: `stages.${index}.toPermissions`,
+                    placeholder: formatMessage({
+                      id: 'Settings.review-workflows.stage.toPermissions.placeholder',
+                      defaultMessage: 'Select a role',
+                    }),
+                    required: false,
+                    size: 6,
+                    type: 'permissions' as const,
+                  },
                 ].map(({ size, ...field }) => (
-                  <Grid.Item key={field.name} col={size} direction="column" alignItems="stretch">
+                  <Grid.Item
+                    key={field.name}
+                    col={size}
+                    xs={12}
+                    direction="column"
+                    alignItems="stretch"
+                  >
                     <InputRenderer {...field} />
                   </Grid.Item>
                 ))}
@@ -379,10 +415,6 @@ const Stage = ({
 const AccordionRoot = styled(Accordion.Root)<{ $error?: boolean }>`
   border: 1px solid
     ${({ theme, $error }) => ($error ? theme.colors.danger600 : theme.colors.neutral200)};
-`;
-
-const DeleteMenuItem = styled(MenuItem)`
-  color: ${({ theme }) => theme.colors.danger600};
 `;
 
 // Removing the font-size from the child-span aligns the
@@ -419,8 +451,10 @@ const InputRenderer = (props: InputRendererProps) => {
  * ColorSelector
  * -----------------------------------------------------------------------------------------------*/
 
-interface ColorSelectorProps
-  extends Omit<Extract<InputProps, { type: 'enumeration' }>, 'type' | 'options'> {
+interface ColorSelectorProps extends Omit<
+  Extract<InputProps, { type: 'enumeration' }>,
+  'type' | 'options'
+> {
   type: 'color';
 }
 
@@ -495,18 +529,32 @@ const ColorSelector = ({ disabled, label, name, required }: ColorSelectorProps) 
 /* -------------------------------------------------------------------------------------------------
  * PermissionsField
  * -----------------------------------------------------------------------------------------------*/
-interface PermissionsFieldProps
-  extends Omit<Extract<InputProps, { type: 'enumeration' }>, 'type' | 'options'> {
+interface PermissionsFieldProps extends Omit<
+  Extract<InputProps, { type: 'enumeration' }>,
+  'type' | 'options'
+> {
   type: 'permissions';
 }
 
-const PermissionsField = ({ disabled, name, placeholder, required }: PermissionsFieldProps) => {
+const PermissionsField = ({
+  label,
+  disabled,
+  name,
+  placeholder,
+  required,
+}: PermissionsFieldProps) => {
   const { formatMessage } = useIntl();
   const { toggleNotification } = useNotification();
   const [isApplyAllConfirmationOpen, setIsApplyAllConfirmationOpen] = React.useState(false);
   const { value = [], error, onChange } = useField<StagePermission[]>(name);
-  const allStages = useForm<WorkflowStage[]>('PermissionsField', (state) => state.values.stages);
+  const allStages = useForm(
+    'PermissionsField',
+    (state) => (state.values as Partial<WorkflowFormValues>).stages ?? []
+  );
   const onFormValueChange = useForm('PermissionsField', (state) => state.onChange);
+
+  // Derive the field key (e.g. "fromPermissions" or "toPermissions") from the full field name
+  const fieldKey = name.split('.').pop() as keyof WorkflowStage;
   const rolesErrorCount = React.useRef(0);
 
   const { data: roles = [], isLoading, error: getRolesError } = useGetAdminRolesQuery();
@@ -546,12 +594,7 @@ const PermissionsField = ({ disabled, name, placeholder, required }: Permissions
         })}
         required={required}
       >
-        <Field.Label>
-          {formatMessage({
-            id: 'Settings.review-workflows.stage.permissions.label',
-            defaultMessage: 'Roles that can change this stage',
-          })}
-        </Field.Label>
+        <Field.Label>{label}</Field.Label>
         <TextInput
           disabled
           placeholder={formatMessage({
@@ -572,12 +615,8 @@ const PermissionsField = ({ disabled, name, placeholder, required }: Permissions
       <Flex alignItems="flex-end" gap={3}>
         <PermissionWrapper grow={1}>
           <Field.Root error={error} name={name} required>
-            <Field.Label>
-              {formatMessage({
-                id: 'Settings.review-workflows.stage.permissions.label',
-                defaultMessage: 'Roles that can change this stage',
-              })}
-            </Field.Label>
+            <Field.Label>{label}</Field.Label>
+
             <MultiSelect
               disabled={disabled}
               onChange={(values) => {
@@ -634,7 +673,7 @@ const PermissionsField = ({ disabled, name, placeholder, required }: Permissions
                 'stages',
                 allStages.map((stage) => ({
                   ...stage,
-                  permissions: value,
+                  [fieldKey]: value,
                 }))
               );
 

@@ -6,7 +6,6 @@ import {
   useQueryParams,
   Table,
   useAPIErrorHandler,
-  FormErrors,
   useForm,
 } from '@strapi/admin/strapi-admin';
 import {
@@ -14,6 +13,9 @@ import {
   type DocumentActionProps,
   unstable_useDocument as useDocument,
   unstable_useDocumentActions as useDocumentActions,
+  unstable_useHasDefaultLocaleEntry as useHasDefaultLocaleEntry,
+  unstable_useI18nSharedFieldsLock as useI18nSharedFieldsLock,
+  unstable_isSharedI18nAttribute as isSharedI18nAttribute,
   buildValidParams,
   HeaderActionProps,
 } from '@strapi/content-manager/strapi-admin';
@@ -28,20 +30,36 @@ import {
   SingleSelectOption,
   Dialog,
   type StatusVariant,
+  Box,
+  Link,
 } from '@strapi/design-system';
-import { WarningCircle, ListPlus, Trash, Earth, Cross, Plus } from '@strapi/icons';
+import {
+  WarningCircle,
+  ListPlus,
+  Trash,
+  Earth,
+  Cross,
+  Plus,
+  Sparkle,
+  Loader,
+  Lock,
+} from '@strapi/icons';
 import { useIntl } from 'react-intl';
-import { useNavigate } from 'react-router-dom';
+import { NavLink, useNavigate } from 'react-router-dom';
 import { styled } from 'styled-components';
 
+import { useAILocalizationJobsPolling } from '../hooks/useAILocalizationJobsPolling';
+import { useAITranslationsAvailability } from '../hooks/useAITranslations';
 import { useI18n } from '../hooks/useI18n';
+import { useGetAILocalizationJobsByDocumentQuery } from '../services/aiLocalizationJobs';
+import { useLazyGetFillFromLocaleDataQuery } from '../services/fillFromLocale';
 import { useGetLocalesQuery } from '../services/locales';
 import { useGetManyDraftRelationCountQuery } from '../services/relations';
-import { cleanData } from '../utils/clean';
+import { useGetSettingsQuery } from '../services/settings';
 import { getTranslation } from '../utils/getTranslation';
 import { capitalize } from '../utils/strings';
 
-import { BulkLocaleActionModal } from './BulkLocaleActionModal';
+import { BulkLocaleActionModal, type LocaleValidationErrors } from './BulkLocaleActionModal';
 
 import type { Locale } from '../../../shared/contracts/locales';
 import type { I18nBaseQuery } from '../types';
@@ -56,6 +74,7 @@ interface LocaleOptionProps {
   locale: Locale;
   status: 'draft' | 'published' | 'modified';
   entryExists: boolean;
+  translationStatus?: 'processing' | 'failed' | 'completed' | undefined;
 }
 
 const statusVariants: Record<LocaleOptionProps['status'], StatusVariant> = {
@@ -107,6 +126,28 @@ const LocaleOption = ({
   );
 };
 
+const LocaleOptionStartIcon = ({
+  entryWithLocaleExists,
+  translationStatus,
+  index,
+}: {
+  entryWithLocaleExists: boolean;
+  translationStatus?: 'processing' | 'failed' | 'completed' | undefined;
+  index?: number;
+}) => {
+  const isAiAvailable = useAITranslationsAvailability();
+
+  if (!entryWithLocaleExists) {
+    return <Plus />;
+  }
+
+  if (isAiAvailable && index !== 0 && translationStatus === 'failed') {
+    return <WarningCircle fill="warning600" />;
+  }
+
+  return null;
+};
+
 const LocalePickerAction = ({
   document,
   meta,
@@ -125,20 +166,35 @@ const LocalePickerAction = ({
     documentId,
     params: { locale: currentDesiredLocale },
   });
+  const { data: jobData } = useGetAILocalizationJobsByDocumentQuery({
+    documentId: documentId!,
+    model: model!,
+    collectionType: collectionType!,
+  });
+  const { data: settings } = useGetSettingsQuery();
+  const isAiAvailable = useAITranslationsAvailability();
 
   const handleSelect = React.useCallback(
     (value: string) => {
-      setQuery({
-        plugins: {
-          ...query.plugins,
-          i18n: {
-            locale: value,
+      setQuery(
+        {
+          plugins: {
+            ...query.plugins,
+            i18n: {
+              locale: value,
+            },
           },
         },
-      });
+        'push',
+        true
+      );
     },
     [query.plugins, setQuery]
   );
+
+  // Non-localized prefill is handled in `useDocument.getInitialFormValues`
+  // so inherited values persist in initial form state, even after form resets or re-initialization.
+  // Doing this here with setValues would not persist if the cache is reused.
 
   React.useEffect(() => {
     if (!Array.isArray(locales) || !hasI18n) {
@@ -146,22 +202,33 @@ const LocalePickerAction = ({
     }
     /**
      * Handle the case where the current locale query param doesn't exist
-     * in the list of available locales, so we redirect to the default locale.
+     * in the list of available locales, so we redirect to the default locale
+     * when the user has access to it, or the first locale they can access.
      */
     const doesLocaleExist = locales.find((loc) => loc.code === currentDesiredLocale);
-    const defaultLocale = locales.find((locale) => locale.isDefault);
-    if (!doesLocaleExist && defaultLocale?.code) {
-      handleSelect(defaultLocale.code);
+    const accessibleLocales = locales.filter((locale) => canRead.includes(locale.code));
+    const targetLocale =
+      accessibleLocales.find((locale) => locale.isDefault) ?? accessibleLocales[0];
+    if (!doesLocaleExist && targetLocale?.code) {
+      handleSelect(targetLocale.code);
     }
-  }, [handleSelect, hasI18n, locales, currentDesiredLocale]);
+  }, [handleSelect, hasI18n, locales, currentDesiredLocale, canRead]);
 
   const currentLocale = Array.isArray(locales)
     ? locales.find((locale) => locale.code === currentDesiredLocale)
     : undefined;
 
+  // Use meta.availableLocales instead of document.localizations
+  // meta.availableLocales contains all locales for the document, even when creating new locales
+  const availableLocales = meta?.availableLocales ?? [];
+  const documentLocalizations = document?.localizations ?? [];
+
+  // Prefer meta.availableLocales as it's more reliable, fallback to document.localizations
+  const allLocalizations = availableLocales.length > 0 ? availableLocales : documentLocalizations;
+
   const allCurrentLocales = [
     { status: getDocumentStatus(document, meta), locale: currentLocale?.code },
-    ...(document?.localizations ?? []),
+    ...allLocalizations,
   ];
 
   if (!hasI18n || !Array.isArray(locales) || locales.length === 0) {
@@ -176,12 +243,16 @@ const LocalePickerAction = ({
     return canRead.includes(locale.code);
   });
 
+  const localesSortingDefaultFirst = displayedLocales.sort((a, b) =>
+    a.isDefault ? -1 : b.isDefault ? 1 : 0
+  );
+
   return {
     label: formatMessage({
       id: getTranslation('Settings.locales.modal.locales.label'),
       defaultMessage: 'Locales',
     }),
-    options: displayedLocales.map((locale) => {
+    options: localesSortingDefaultFirst.map((locale, index) => {
       const entryWithLocaleExists = allCurrentLocales.some((doc) => doc.locale === locale.code);
 
       const currentLocaleDoc = allCurrentLocales.find((doc) =>
@@ -189,6 +260,44 @@ const LocalePickerAction = ({
       );
 
       const permissionsToCheck = currentLocaleDoc ? canRead : canCreate;
+
+      if (isAiAvailable && settings?.data?.aiLocalizations) {
+        return {
+          _render: () => (
+            <React.Fragment key={locale.code}>
+              <SingleSelectOption
+                disabled={!permissionsToCheck.includes(locale.code)}
+                key={locale.code}
+                startIcon={
+                  <LocaleOptionStartIcon
+                    entryWithLocaleExists={entryWithLocaleExists}
+                    translationStatus={jobData?.data?.status}
+                    index={index}
+                  />
+                }
+                value={locale.code}
+              >
+                <LocaleOption
+                  isDraftAndPublishEnabled={!!schema?.options?.draftAndPublish}
+                  locale={locale}
+                  status={currentLocaleDoc?.status}
+                  entryExists={entryWithLocaleExists}
+                />
+              </SingleSelectOption>
+              {localesSortingDefaultFirst.length > 1 && index === 0 && (
+                <Box paddingRight={4} paddingLeft={4} paddingTop={2} paddingBottom={2}>
+                  <Typography variant="sigma">
+                    {formatMessage({
+                      id: getTranslation('CMEditViewLocalePicker.locale.ai-translations'),
+                      defaultMessage: 'AI Translations',
+                    })}
+                  </Typography>
+                </Box>
+              )}
+            </React.Fragment>
+          ),
+        };
+      }
 
       return {
         disabled: !permissionsToCheck.includes(locale.code),
@@ -199,9 +308,10 @@ const LocalePickerAction = ({
             locale={locale}
             status={currentLocaleDoc?.status}
             entryExists={entryWithLocaleExists}
+            translationStatus={jobData?.data?.status}
           />
         ),
-        startIcon: !entryWithLocaleExists ? <Plus /> : null,
+        startIcon: <LocaleOptionStartIcon entryWithLocaleExists={entryWithLocaleExists} />,
       };
     }),
     customizeContent: () => currentLocale?.name,
@@ -237,6 +347,144 @@ const getDocumentStatus = (
 };
 
 /* -------------------------------------------------------------------------------------------------
+ * AISettingsStatusAction
+ * -----------------------------------------------------------------------------------------------*/
+
+const AITranslationStatusIcon = styled(Status)<{ $isAISettingEnabled: boolean }>`
+  display: flex;
+  gap: ${({ theme }) => theme.spaces[1]};
+  justify-content: center;
+  align-items: center;
+  height: 3.2rem;
+  width: 3.2rem;
+
+  // Disabled state
+  ${({ $isAISettingEnabled, theme }) =>
+    !$isAISettingEnabled &&
+    `
+    background-color: ${theme.colors.neutral150};
+  `}
+
+  svg {
+    ${({ $isAISettingEnabled, theme }) =>
+      !$isAISettingEnabled &&
+      `
+        fill: ${theme.colors.neutral300};
+      `}
+  }
+`;
+
+const SpinningLoader = styled(Loader)`
+  @keyframes spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  animation: spin 2s linear infinite;
+`;
+
+const AITranslationStatusAction = ({ documentId, model, collectionType }: HeaderActionProps) => {
+  const { formatMessage } = useIntl();
+  const isAIAvailable = useAITranslationsAvailability();
+  const { data: settings } = useGetSettingsQuery();
+  const isAISettingEnabled = settings?.data?.aiLocalizations;
+  const { hasI18n } = useI18n();
+
+  // Poll for AI localizations jobs when AI is enabled and we have a documentId
+  const { status } = useAILocalizationJobsPolling({
+    documentId,
+    model,
+    collectionType,
+  });
+  const statusVariant = (() => {
+    if (status === 'failed') {
+      return 'warning';
+    }
+
+    if (isAISettingEnabled) {
+      return 'alternative';
+    }
+
+    return 'neutral';
+  })();
+
+  // Do not display this action when i18n is not available
+  if (!hasI18n) {
+    return null;
+  }
+
+  // Do not display this action when AI is not available
+  if (!isAIAvailable) {
+    return null;
+  }
+
+  return {
+    _status: {
+      message: (
+        <Flex
+          height="100%"
+          alignItems="center"
+          aria-label={formatMessage({
+            id: getTranslation('CMEditViewAITranslation.status-aria-label'),
+            defaultMessage: 'AI Translation Status',
+          })}
+        >
+          <AITranslationStatusIcon
+            $isAISettingEnabled={Boolean(isAISettingEnabled)}
+            variant={statusVariant}
+            size="S"
+          >
+            {status === 'processing' ? <SpinningLoader /> : <Sparkle />}
+          </AITranslationStatusIcon>
+        </Flex>
+      ),
+      tooltip: (
+        <Flex direction="column" padding={4} alignItems="flex-start" width="25rem">
+          <Typography variant="pi" fontWeight="600">
+            {formatMessage(
+              {
+                id: getTranslation('CMEditViewAITranslation.status-title'),
+                defaultMessage:
+                  '{enabled, select, true {AI translation enabled} false {AI translation disabled} other {AI translation disabled}}',
+              },
+              { enabled: isAISettingEnabled }
+            )}
+          </Typography>
+          <Typography variant="pi" paddingTop={1} paddingBottom={3}>
+            {formatMessage({
+              id: getTranslation('CMEditViewAITranslation.status-description'),
+              defaultMessage:
+                'Our AI translates content in all locales each time you save a modification in the default locale.',
+            })}
+          </Typography>
+          <Link
+            fontSize="inherit"
+            tag={NavLink}
+            to="/settings/internationalization"
+            style={{ alignSelf: 'flex-end' }}
+          >
+            <Typography variant="pi" textAlign="right">
+              {formatMessage(
+                {
+                  id: getTranslation('CMEditViewAITranslation.settings-link'),
+                  defaultMessage:
+                    '{enabled, select, true {Disable it in settings} false {Enable it in settings} other {Enable it in settings}}',
+                },
+                { enabled: isAISettingEnabled }
+              )}
+            </Typography>
+          </Link>
+        </Flex>
+      ),
+    },
+  };
+};
+
+/* -------------------------------------------------------------------------------------------------
  * FillFromAnotherLocaleAction
  * -----------------------------------------------------------------------------------------------*/
 
@@ -247,46 +495,59 @@ const FillFromAnotherLocaleAction = ({
   collectionType,
 }: HeaderActionProps) => {
   const { formatMessage } = useIntl();
+  const { toggleNotification } = useNotification();
+  const { _unstableFormatAPIError: formatAPIError } = useAPIErrorHandler();
   const [{ query }] = useQueryParams<I18nBaseQuery>();
   const { hasI18n } = useI18n();
   const currentDesiredLocale = query.plugins?.i18n?.locale;
   const [localeSelected, setLocaleSelected] = React.useState<string | null>(null);
   const setValues = useForm('FillFromAnotherLocale', (state) => state.setValues);
 
-  const { getDocument } = useDocumentActions();
-  const { schema, components } = useDocument({
-    model,
-    documentId,
-    collectionType,
-    params: { locale: currentDesiredLocale },
-  });
+  const [getFillFromLocaleData, { isLoading: isFillFromLocaleLoading }] =
+    useLazyGetFillFromLocaleDataQuery();
   const { data: locales = [] } = useGetLocalesQuery();
+
+  const isAIAvailable = useAITranslationsAvailability();
+  const { data: settings } = useGetSettingsQuery();
+  const isAISettingEnabled = settings?.data?.aiLocalizations;
 
   const availableLocales = Array.isArray(locales)
     ? locales.filter((locale) => meta?.availableLocales.some((l) => l.locale === locale.code))
     : [];
 
   const fillFromLocale = (onClose: () => void) => async () => {
-    const response = await getDocument({
-      collectionType,
-      model,
-      documentId,
-      params: { locale: localeSelected },
-    });
-    if (!response || !schema) {
+    if (!localeSelected || !currentDesiredLocale) {
       return;
     }
 
-    const { data } = response;
+    try {
+      const { data } = await getFillFromLocaleData({
+        model,
+        documentId,
+        sourceLocale: localeSelected,
+        targetLocale: currentDesiredLocale,
+        collectionType: collectionType as 'collection-types' | 'single-types',
+      }).unwrap();
 
-    const cleanedData = cleanData(data, schema, components);
+      if (data) {
+        setValues(data);
+      }
 
-    setValues(cleanedData);
-
-    onClose();
+      onClose();
+    } catch (err) {
+      toggleNotification({
+        type: 'danger',
+        message: formatAPIError(err as Parameters<typeof formatAPIError>[0]),
+      });
+    }
   };
 
   if (!hasI18n) {
+    return null;
+  }
+
+  // Do not display this action when AI is available and AI translations are enabled
+  if (isAIAvailable && isAISettingEnabled) {
     return null;
   }
 
@@ -343,13 +604,24 @@ const FillFromAnotherLocaleAction = ({
           </Dialog.Body>
           <Dialog.Footer>
             <Flex gap={2} width="100%">
-              <Button flex="auto" variant="tertiary" onClick={onClose}>
+              <Button
+                flex="auto"
+                variant="tertiary"
+                onClick={onClose}
+                disabled={isFillFromLocaleLoading}
+              >
                 {formatMessage({
                   id: getTranslation('CMEditViewCopyLocale.cancel-text'),
                   defaultMessage: 'No, cancel',
                 })}
               </Button>
-              <Button flex="auto" variant="success" onClick={fillFromLocale(onClose)}>
+              <Button
+                flex="auto"
+                variant="success"
+                onClick={fillFromLocale(onClose)}
+                loading={isFillFromLocaleLoading}
+                disabled={isFillFromLocaleLoading}
+              >
                 {formatMessage({
                   id: getTranslation('CMEditViewCopyLocale.submit-text'),
                   defaultMessage: 'Yes, fill in',
@@ -359,6 +631,192 @@ const FillFromAnotherLocaleAction = ({
           </Dialog.Footer>
         </>
       ),
+    },
+  };
+};
+
+/* -------------------------------------------------------------------------------------------------
+ * UnlockSharedFieldsDialog
+ * Defined outside the action so it is not a component created during render.
+ * -----------------------------------------------------------------------------------------------*/
+
+const UnlockSharedFieldsDialog = ({ onClose }: { onClose: () => void }) => {
+  const { formatMessage } = useIntl();
+  const [{ query }] = useQueryParams<I18nBaseQuery>();
+  const { data: locales = [] } = useGetLocalesQuery();
+  const unlock = useI18nSharedFieldsLock('UnlockSharedFieldsDialog', (state) => state.unlock);
+
+  const currentLocaleCode = query.plugins?.i18n?.locale;
+  const defaultLocale = Array.isArray(locales)
+    ? locales.find((locale) => locale.isDefault)
+    : undefined;
+  const currentLocale = Array.isArray(locales)
+    ? locales.find((locale) => locale.code === currentLocaleCode)
+    : undefined;
+  const defaultLocaleLabel = defaultLocale
+    ? `${defaultLocale.name} (${defaultLocale.code})`
+    : formatMessage({
+        id: getTranslation('CMEditViewUnlockSharedFields.default-locale'),
+        defaultMessage: 'the default locale',
+      });
+  const currentLocaleLabel = currentLocale
+    ? `${currentLocale.name} (${currentLocale.code})`
+    : currentLocaleCode;
+
+  return (
+    <>
+      <Dialog.Body>
+        <Flex direction="column" gap={3}>
+          <WarningCircle width="24px" height="24px" fill="danger600" />
+          <Typography textAlign="center">
+            {formatMessage(
+              {
+                id: getTranslation('CMEditViewUnlockSharedFields.dialog.body'),
+                defaultMessage:
+                  'These values are shared across every locale. Saving changes will update {defaultLocale} and all other translations, not just {currentLocale}.',
+              },
+              {
+                defaultLocale: defaultLocaleLabel,
+                currentLocale: currentLocaleLabel,
+              }
+            )}
+          </Typography>
+        </Flex>
+      </Dialog.Body>
+      <Dialog.Footer>
+        <Flex gap={2} width="100%">
+          <Button flex="auto" variant="tertiary" onClick={onClose}>
+            {formatMessage({
+              id: getTranslation('CMEditViewUnlockSharedFields.cancel-text'),
+              defaultMessage: 'No, cancel',
+            })}
+          </Button>
+          <Button
+            flex="auto"
+            variant="danger"
+            onClick={() => {
+              unlock();
+              onClose();
+            }}
+          >
+            {formatMessage({
+              id: getTranslation('CMEditViewUnlockSharedFields.submit-text'),
+              defaultMessage: 'Yes, edit shared fields',
+            })}
+          </Button>
+        </Flex>
+      </Dialog.Footer>
+    </>
+  );
+};
+
+/* -------------------------------------------------------------------------------------------------
+ * UnlockSharedFieldsAction
+ * -----------------------------------------------------------------------------------------------*/
+
+const UnlockSharedFieldsAction = ({
+  activeTab,
+  model,
+  collectionType,
+  documentId,
+}: HeaderActionProps) => {
+  const { formatMessage } = useIntl();
+  const [{ query }] = useQueryParams<I18nBaseQuery>();
+  const { hasI18n, canUpdate } = useI18n();
+  const { data: locales = [] } = useGetLocalesQuery();
+  const hasDefaultLocaleEntry = useHasDefaultLocaleEntry();
+  const { isUnlocked, relock } = useI18nSharedFieldsLock(
+    'UnlockSharedFieldsAction',
+    (state) => state
+  );
+  // Only need the schema to know which root-level attributes are shared, so skip
+  // fetching the document itself (it's already loaded elsewhere).
+  const { schema } = useDocument({ model, collectionType, documentId }, { skip: true });
+  const values = useForm('UnlockSharedFieldsAction', (state) => state.values) as Record<
+    string,
+    unknown
+  >;
+  const initialValues = useForm(
+    'UnlockSharedFieldsAction',
+    (state) => state.initialValues
+  ) as Record<string, unknown>;
+  const setValues = useForm('UnlockSharedFieldsAction', (state) => state.setValues);
+
+  const currentLocaleCode = query.plugins?.i18n?.locale;
+  const defaultLocale = Array.isArray(locales)
+    ? locales.find((locale) => locale.isDefault)
+    : undefined;
+  const isSecondaryLocale = Boolean(
+    currentLocaleCode && defaultLocale?.code && currentLocaleCode !== defaultLocale.code
+  );
+
+  /**
+   * Editing shared fields overwrites the default locale's saved values (see the
+   * warning copy below), so only an admin who can update the default locale may
+   * see or invoke the unlock action — a user permitted to edit only a secondary
+   * locale must not be able to reach it.
+   */
+  const canEditSharedFields = Boolean(
+    defaultLocale?.code && canUpdate.includes(defaultLocale.code)
+  );
+
+  // Shared fields are only locked when a default-locale entry exists, and the
+  // published tab is read-only, so there is nothing to unlock in either case.
+  if (
+    !hasI18n ||
+    !isSecondaryLocale ||
+    !canEditSharedFields ||
+    !hasDefaultLocaleEntry ||
+    activeTab === 'published'
+  ) {
+    return null;
+  }
+
+  const sharedFieldNames = schema?.attributes
+    ? Object.keys(schema.attributes).filter((name) =>
+        isSharedI18nAttribute(schema.attributes[name])
+      )
+    : [];
+
+  if (isUnlocked) {
+    return {
+      type: 'icon' as const,
+      icon: <Lock />,
+      label: formatMessage({
+        id: getTranslation('CMEditViewUnlockSharedFields.lock-text'),
+        defaultMessage: 'Keep shared fields locked',
+      }),
+      onClick: () => {
+        // Discard any edits made to shared fields while unlocked so they are
+        // never saved — only the locked baseline (`initialValues`) is kept.
+        // Locale-specific field edits are left untouched.
+        if (sharedFieldNames.length > 0) {
+          const resetValues = sharedFieldNames.reduce<Record<string, unknown>>(
+            (acc, name) => ({ ...acc, [name]: initialValues[name] }),
+            { ...values }
+          );
+          setValues(resetValues);
+        }
+        relock();
+        return true;
+      },
+    };
+  }
+
+  return {
+    type: 'icon' as const,
+    icon: <Lock />,
+    label: formatMessage({
+      id: getTranslation('CMEditViewUnlockSharedFields.unlock-text'),
+      defaultMessage: 'Edit shared fields',
+    }),
+    dialog: {
+      type: 'dialog' as const,
+      title: formatMessage({
+        id: getTranslation('CMEditViewUnlockSharedFields.dialog.title'),
+        defaultMessage: 'Edit fields common to all locales?',
+      }),
+      content: UnlockSharedFieldsDialog,
     },
   };
 };
@@ -478,6 +936,7 @@ const BulkLocaleAction: DocumentActionComponent = ({
   model,
   collectionType,
   action,
+  meta,
 }: ExtendedDocumentActionProps) => {
   const locale = document?.locale ?? null;
   const [{ query }] = useQueryParams<{ status: 'draft' | 'published' }>();
@@ -490,7 +949,7 @@ const BulkLocaleAction: DocumentActionComponent = ({
   const { toggleNotification } = useNotification();
   const { _unstableFormatAPIError: formatAPIError } = useAPIErrorHandler();
 
-  const [selectedRows, setSelectedRows] = React.useState<any[]>([]);
+  const [selectedRows, setSelectedRows] = React.useState<Array<LocaleStatus & { id: string }>>([]);
   const [isDraftRelationConfirmationOpen, setIsDraftRelationConfirmationOpen] =
     React.useState<boolean>(false);
 
@@ -540,43 +999,77 @@ const BulkLocaleAction: DocumentActionComponent = ({
 
   // Extract the rows for the bulk locale publish modal and any validation
   // errors per locale
-  const [rows, validationErrors] = React.useMemo(() => {
+  const [rows, validationErrors] = React.useMemo<[LocaleStatus[], LocaleValidationErrors]>(() => {
     if (!document) {
       return [[], {}];
     }
 
-    const localizations = document.localizations ?? [];
+    const metaLocalizations = (meta?.availableLocales ?? []).map((locale) => ({
+      locale: locale.locale,
+      status: (locale.status ?? 'draft') as LocaleStatus['status'],
+    }));
+
+    const documentLocalizations = (
+      (document.localizations ?? []) as Array<{
+        locale?: string | null;
+        status?: Modules.Documents.Params.PublicationStatus.Kind | 'modified' | null;
+      }>
+    ).map((doc) => ({
+      locale: doc.locale ?? undefined,
+      status: (doc.status ?? 'draft') as LocaleStatus['status'],
+    }));
+
+    const localesMap = new Map<string, LocaleStatus>();
+
+    metaLocalizations.forEach(({ locale, status }) => {
+      if (locale) {
+        localesMap.set(locale, { locale, status });
+      }
+    });
+
+    documentLocalizations.forEach(({ locale, status }) => {
+      if (locale) {
+        localesMap.set(locale, { locale, status });
+      }
+    });
 
     // Build the rows for the bulk locale publish modal by combining the current
     // document with all the available locales from the document meta
-    const locales: LocaleStatus[] = localizations.map((doc: any) => {
-      const { locale, status } = doc;
-      return { locale, status };
-    });
+    const locales: LocaleStatus[] = [];
 
-    // Add the current document locale
-    locales.unshift({
-      locale: document.locale,
-      status: document.status,
-    });
+    if (document?.locale) {
+      locales.push({
+        locale: document.locale,
+        status: (document.status ?? 'draft') as LocaleStatus['status'],
+      });
+    }
 
-    // Build the validation errors for each locale.
-    const allDocuments = [document, ...localizations];
-    const errors = allDocuments.reduce<FormErrors>((errs, document) => {
-      if (!document) {
-        return errs;
-      }
+    locales.push(
+      ...Array.from(localesMap.entries())
+        .filter(([locale]) => locale !== document?.locale)
+        .map(([, value]) => value)
+    );
 
-      // Validate each locale entry via the useDocument validate function and store any errors in a dictionary
+    if (locales.length === 0 && document?.locale) {
+      locales.push({
+        locale: document.locale,
+        status: (document.status ?? 'draft') as LocaleStatus['status'],
+      });
+    }
+
+    // Validate the current document locale only. Other locales have minimal
+    // data populated for performance reasons and will be validated server-side
+    // during the actual bulk publish operation.
+    const errors: LocaleValidationErrors = {};
+    if (document.locale) {
       const validation = validate(document as Modules.Documents.AnyDocument);
       if (validation !== null) {
-        errs[document.locale] = validation;
+        errors[document.locale] = validation;
       }
-      return errs;
-    }, {});
+    }
 
     return [locales, errors];
-  }, [document, validate]);
+  }, [document, meta?.availableLocales, validate]);
 
   const isBulkPublish = action === 'bulk-publish';
   const localesForAction = selectedRows.reduce((acc: string[], selectedRow: LocaleStatus) => {
@@ -805,4 +1298,6 @@ export {
   DeleteLocaleAction,
   LocalePickerAction,
   FillFromAnotherLocaleAction,
+  UnlockSharedFieldsAction,
+  AITranslationStatusAction,
 };

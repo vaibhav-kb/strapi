@@ -1,6 +1,12 @@
 import * as React from 'react';
 
-import { useQueryParams, Page, createContext, useRBAC } from '@strapi/admin/strapi-admin';
+import {
+  useQueryParams,
+  Page,
+  createContext,
+  useRBAC,
+  HEIGHT_TOP_NAVIGATION,
+} from '@strapi/admin/strapi-admin';
 import { Box, Flex, FocusTrap, Main, Portal, Link } from '@strapi/design-system';
 import { stringify } from 'qs';
 import { useIntl } from 'react-intl';
@@ -8,7 +14,7 @@ import { Navigate, useParams, NavLink } from 'react-router-dom';
 
 import { COLLECTION_TYPES } from '../../constants/collections';
 import { PERMISSIONS } from '../../constants/plugin';
-import { DocumentRBAC } from '../../features/DocumentRBAC';
+import { DocumentRBAC, useDocumentRBAC } from '../../features/DocumentRBAC';
 import { useDocument } from '../../hooks/useDocument';
 import { type EditLayout, useDocumentLayout } from '../../hooks/useDocumentLayout';
 import { useGetContentTypeConfigurationQuery } from '../../services/contentTypes';
@@ -79,6 +85,8 @@ const HistoryPage = () => {
   const { data: configuration, isLoading: isLoadingConfiguration } =
     useGetContentTypeConfigurationQuery(slug!);
 
+  const isLoadingActionsRBAC = useDocumentRBAC('HistoryPage', (state) => state.isLoading);
+
   // Parse state from query params
   const [{ query }] = useQueryParams<{
     page?: number;
@@ -126,7 +134,8 @@ const HistoryPage = () => {
     isLoadingLayout ||
     versionsResponse.isFetching ||
     isStaleRequest ||
-    isLoadingConfiguration
+    isLoadingConfiguration ||
+    isLoadingActionsRBAC
   ) {
     return <Page.Loading />;
   }
@@ -201,17 +210,22 @@ const HistoryPage = () => {
         page={page}
         mainField={mainField}
       >
-        <Flex direction="row" alignItems="flex-start">
+        <Flex
+          direction={{ initial: 'column', medium: 'row' }}
+          alignItems="flex-start"
+          height="100%"
+          overflow="hidden"
+        >
           <Main
             grow={1}
-            height="100vh"
+            width="100%"
+            height="100%"
             background="neutral100"
             paddingBottom={6}
-            overflow="auto"
+            overflow="hidden auto"
             labelledBy={headerId}
           >
             <VersionHeader headerId={headerId} />
-
             <VersionContent />
           </Main>
           <VersionsList />
@@ -242,12 +256,12 @@ const ProtectedHistoryPageImpl = () => {
   if (error || !slug) {
     return (
       <Box
-        height="100vh"
-        width="100vw"
+        width="100dvw"
         position="fixed"
-        top={0}
+        top={{ initial: HEIGHT_TOP_NAVIGATION, large: 0 }}
+        bottom={0}
         left={0}
-        zIndex={2}
+        zIndex={{ initial: 2, large: 4 }}
         background="neutral0"
       >
         <Page.Error />
@@ -257,12 +271,12 @@ const ProtectedHistoryPageImpl = () => {
 
   return (
     <Box
-      height="100vh"
-      width="100vw"
+      width="100dvw"
       position="fixed"
-      top={0}
+      top={{ initial: HEIGHT_TOP_NAVIGATION, large: 0 }}
+      bottom={0}
       left={0}
-      zIndex={2}
+      zIndex={{ initial: 2, large: 4 }}
       background="neutral0"
     >
       <Page.Protect permissions={permissions}>

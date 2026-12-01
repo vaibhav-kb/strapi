@@ -1,3 +1,3 @@
 module.exports = ({ env }) => ({
-  future: {},
+  useLegacyMediaLibrary: env.bool('USE_LEGACY_MEDIA_LIBRARY', false),
 });

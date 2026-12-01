@@ -16,9 +16,9 @@ import {
   LayoutContent,
   UnauthenticatedLayout,
 } from '../../../layouts/UnauthenticatedLayout';
-import { login } from '../../../reducer';
 import { useResetPasswordMutation } from '../../../services/auth';
 import { isBaseQueryError } from '../../../utils/baseQuery';
+import { establishAdminSession } from '../../../utils/establishAdminSession';
 import { getByteSize } from '../../../utils/strings';
 import { translatedErrors } from '../../../utils/translatedErrors';
 
@@ -44,24 +44,39 @@ const RESET_PASSWORD_SCHEMA = yup.object().shape({
         return byteSize <= 72;
       }
     )
-    .matches(/[a-z]/, {
-      message: {
+    .test(
+      'lowercase',
+      {
         id: 'components.Input.error.contain.lowercase',
         defaultMessage: 'Password must contain at least 1 lowercase letter',
       },
-    })
-    .matches(/[A-Z]/, {
-      message: {
+      (value) => {
+        if (!value) return true;
+        return /[a-z]/.test(value);
+      }
+    )
+    .test(
+      'uppercase',
+      {
         id: 'components.Input.error.contain.uppercase',
         defaultMessage: 'Password must contain at least 1 uppercase letter',
       },
-    })
-    .matches(/\d/, {
-      message: {
+      (value) => {
+        if (!value) return true;
+        return /[A-Z]/.test(value);
+      }
+    )
+    .test(
+      'number',
+      {
         id: 'components.Input.error.contain.number',
         defaultMessage: 'Password must contain at least 1 number',
       },
-    })
+      (value) => {
+        if (!value) return true;
+        return /\d/.test(value);
+      }
+    )
     .required({
       id: translatedErrors.required.id,
       defaultMessage: 'Password is required',
@@ -94,7 +109,7 @@ const ResetPassword = () => {
     const res = await resetPassword(body);
 
     if ('data' in res) {
-      dispatch(login({ token: res.data.token }));
+      establishAdminSession(dispatch, { token: res.data.token });
       navigate('/');
     }
   };

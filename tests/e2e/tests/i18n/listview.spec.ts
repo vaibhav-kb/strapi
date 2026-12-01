@@ -1,12 +1,12 @@
-import { test, expect } from '@playwright/test';
-import { resetDatabaseAndImportDataFromPath } from '../../utils/dts-import';
-import { login } from '../../utils/login';
+import { test, expect } from '../../../fixtures';
+import { resetDatabaseAndImportDataFromPath } from '../../../utils/dts-import';
+import { loginWithApi } from '../../../utils/login';
 
 test.describe('List view', () => {
   test.beforeEach(async ({ page }) => {
-    await resetDatabaseAndImportDataFromPath('with-admin.tar');
+    await resetDatabaseAndImportDataFromPath('with-admin');
+    await loginWithApi({ page });
     await page.goto('/admin');
-    await login({ page });
   });
 
   const LOCALES = ['English (en)', 'French (fr)', 'German (de)', 'Spanish (es)'];
@@ -31,8 +31,12 @@ test.describe('List view', () => {
      */
     await expect(page.getByRole('row', { name: 'Nike Mens 23/24 Away Stadium' })).toBeVisible();
     await expect(page.getByRole('gridcell', { name: 'Available in' })).toBeVisible();
-    await expect(page.getByRole('gridcell', { name: 'English (en) (default)' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'English (en) (default)' })).toBeVisible();
+    await expect(
+      page.getByRole('gridcell', { name: 'English (en) (default)' }).first()
+    ).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'English (en) (default)' }).first()
+    ).toBeVisible();
     await expect(page.getByRole('combobox', { name: 'Select a locale' })).toBeVisible();
     await page.getByRole('combobox', { name: 'Select a locale' }).click();
     for (const locale of LOCALES) {
@@ -102,21 +106,21 @@ test.describe('List view', () => {
     expect(new URL(page.url()).searchParams.get('plugins[i18n][locale]')).toEqual('es');
 
     /**
-     * Go to another non-localized content-type and assert i18n is not in the search params
+     * Go to another non-localized content-type and assert i18n is still in the search params
      */
     await page.getByRole('link', { name: 'Author' }).click();
     await page.waitForURL(/\/admin\/content-manager\/collection-types\/api::author.author(\?.*)?/);
     await expect(page.getByRole('heading', { name: 'Author' })).toBeVisible();
-    expect(new URL(page.url()).searchParams.has('plugins[i18n][locale]')).toEqual(false);
+    expect(new URL(page.url()).searchParams.has('plugins[i18n][locale]')).toEqual(true);
 
     /**
-     * Go back to a localized content-type and assert the locale is the default locale
+     * Go back to a localized content-type and assert that the locale persists
      */
     await page.getByRole('link', { name: 'Products' }).click();
     await page.waitForURL(
       /\/admin\/content-manager\/collection-types\/api::product.product(\?.*)?/
     );
     await expect(page.getByRole('heading', { name: 'Products' })).toBeVisible();
-    expect(new URL(page.url()).searchParams.get('plugins[i18n][locale]')).toEqual('en');
+    expect(new URL(page.url()).searchParams.get('plugins[i18n][locale]')).toEqual('es');
   });
 });

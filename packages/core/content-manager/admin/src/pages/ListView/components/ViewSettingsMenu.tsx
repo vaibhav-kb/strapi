@@ -21,6 +21,8 @@ import { useDocumentLayout } from '../../../hooks/useDocumentLayout';
 import { useTypedSelector } from '../../../modules/hooks';
 import { checkIfAttributeIsDisplayable } from '../../../utils/attributes';
 
+const EMPTY_HEADERS: NonNullable<FieldPickerProps['headers']> = [];
+
 interface ViewSettingsMenuProps extends FieldPickerProps {}
 
 const ViewSettingsMenu = (props: ViewSettingsMenuProps) => {
@@ -79,7 +81,7 @@ interface FieldPickerProps {
   resetHeaders: () => void;
 }
 
-const FieldPicker = ({ headers = [], resetHeaders, setHeaders }: FieldPickerProps) => {
+const FieldPicker = ({ headers = EMPTY_HEADERS, resetHeaders, setHeaders }: FieldPickerProps) => {
   const { trackUsage } = useTracking();
   const { formatMessage, locale } = useIntl();
 
@@ -123,12 +125,13 @@ const FieldPicker = ({ headers = [], resetHeaders, setHeaders }: FieldPickerProp
       tag="fieldset"
       direction="column"
       alignItems="stretch"
-      gap={3}
+      gap={1}
       borderWidth={0}
       maxHeight={'240px'}
-      overflow={'scroll'}
+      padding={1}
+      overflow={'auto'}
     >
-      <Flex justifyContent="space-between">
+      <Flex justifyContent="space-between" gap={2}>
         <Typography tag="legend" variant="pi" fontWeight="bold">
           {formatMessage({
             id: 'containers.list.displayedFields',
@@ -155,6 +158,7 @@ const FieldPicker = ({ headers = [], resetHeaders, setHeaders }: FieldPickerProp
               background={isActive ? 'primary100' : 'transparent'}
               hasRadius
               padding={2}
+              marginBottom={1}
               key={header.name}
             >
               <Checkbox

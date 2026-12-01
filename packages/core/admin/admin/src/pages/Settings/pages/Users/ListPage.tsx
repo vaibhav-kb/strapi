@@ -15,6 +15,7 @@ import { Pagination } from '../../../../components/Pagination';
 import { SearchInput } from '../../../../components/SearchInput';
 import { Table } from '../../../../components/Table';
 import { useTypedSelector } from '../../../../core/store/hooks';
+import { useAuth } from '../../../../features/Auth';
 import { useNotification } from '../../../../features/Notifications';
 import { useAPIErrorHandler } from '../../../../hooks/useAPIErrorHandler';
 import { useEnterprise } from '../../../../hooks/useEnterprise';
@@ -43,17 +44,23 @@ const ListPageCE = () => {
   const [showDeleteConfirmation, setShowDeleteConfirmation] = React.useState(false);
   const [idsToDelete, setIdsToDelete] = React.useState<Array<SanitizedAdminUser['id']>>([]);
   const { data, isError, isLoading } = useAdminUsers(qs.parse(search, { ignoreQueryPrefix: true }));
-
+  const { user: currentUser } = useAuth('ListPageCE', (auth) => auth);
   const { pagination, users = [] } = data ?? {};
 
   const CreateAction = useEnterprise(
     CreateActionCE,
     async () =>
       (
-        await import(
-          '../../../../../../ee/admin/src/pages/SettingsPage/pages/Users/components/CreateActionEE'
-        )
+        await import('../../../../../../ee/admin/src/pages/SettingsPage/pages/Users/components/CreateActionEE')
       ).CreateActionEE
+  );
+
+  const LicenseLimitBanner = useEnterprise(
+    null,
+    async () =>
+      (
+        await import('../../../../../../ee/admin/src/pages/SettingsPage/pages/Users/components/LicenseLimitBanner')
+      ).LicenseLimitBanner
   );
 
   const headers = TABLE_HEADERS.map((header) => ({
@@ -81,7 +88,7 @@ const ListPageCE = () => {
           message: formatAPIError(res.error),
         });
       }
-    } catch (err) {
+    } catch {
       toggleNotification({
         type: 'danger',
         message: formatMessage({
@@ -135,6 +142,7 @@ const ListPageCE = () => {
           defaultMessage: 'All the users who have access to the Strapi admin panel',
         })}
       />
+      {LicenseLimitBanner && <LicenseLimitBanner />}
       <Layouts.Action
         startActions={
           <>
@@ -146,7 +154,7 @@ const ListPageCE = () => {
             />
             <Filters.Root options={FILTERS}>
               <Filters.Trigger />
-              <Filters.Popover />
+              <Filters.Popover zIndex={499} />
               <Filters.List />
             </Filters.Root>
           </>
@@ -200,7 +208,7 @@ const ListPageCE = () => {
                             <Pencil />
                           </IconButton>
                         ) : null}
-                        {canDelete ? (
+                        {canDelete && currentUser?.id !== user.id ? (
                           <IconButton
                             onClick={handleDeleteClick(user.id)}
                             label={formatMessage(
@@ -234,7 +242,7 @@ const ListPageCE = () => {
 };
 
 const TABLE_HEADERS: Array<
-  Omit<Table.Header<SanitizedAdminUser, any>, 'label'> & { label: MessageDescriptor }
+  Omit<Table.Header<SanitizedAdminUser, object>, 'label'> & { label: MessageDescriptor }
 > = [
   {
     name: 'firstname',
@@ -288,14 +296,10 @@ const TABLE_HEADERS: Array<
     cellFormatter({ isActive }) {
       return (
         <Flex>
-          <Status
-            size="S"
-            borderWidth={0}
-            background="transparent"
-            color="neutral800"
-            variant={isActive ? 'success' : 'danger'}
-          >
-            <Typography>{isActive ? 'Active' : 'Inactive'}</Typography>
+          <Status size="S" variant={isActive ? 'success' : 'danger'}>
+            <Typography tag="span" variant="omega" fontWeight="bold">
+              {isActive ? 'Active' : 'Inactive'}
+            </Typography>
           </Status>
         </Flex>
       );
@@ -331,27 +335,7 @@ const FILTERS = [
   },
 ] satisfies Filters.Filter[];
 
-/* -------------------------------------------------------------------------------------------------
- * ListPage
- * -----------------------------------------------------------------------------------------------*/
-
-// component which determines whether this page should render the CE or EE page
-const ListPage = () => {
-  const UsersListPage = useEnterprise(
-    ListPageCE,
-    async () =>
-      // eslint-disable-next-line import/no-cycle
-      (await import('../../../../../../ee/admin/src/pages/SettingsPage/pages/Users/ListPage'))
-        .UserListPageEE
-  );
-
-  // block rendering until the EE component is fully loaded
-  if (!UsersListPage) {
-    return null;
-  }
-
-  return <UsersListPage />;
-};
+const ListPage = ListPageCE;
 
 /* -------------------------------------------------------------------------------------------------
  * ProtectedListPage

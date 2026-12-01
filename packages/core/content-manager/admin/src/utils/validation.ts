@@ -1,5 +1,5 @@
 import { translatedErrors } from '@strapi/admin/strapi-admin';
-import pipe from 'lodash/fp/pipe';
+import flow from 'lodash/flow';
 import * as yup from 'yup';
 
 import { DOCUMENT_META_FIELDS } from '../constants/attributes';
@@ -13,8 +13,8 @@ type AnySchema =
   | yup.NumberSchema
   | yup.BooleanSchema
   | yup.DateSchema
-  | yup.ArraySchema<any>
-  | yup.ObjectSchema<any>;
+  | yup.ArraySchema<yup.AnySchema>
+  | yup.ObjectSchema<ObjectShape>;
 
 /* -------------------------------------------------------------------------------------------------
  * createYupSchema
@@ -22,6 +22,7 @@ type AnySchema =
 
 interface ValidationOptions {
   status: 'draft' | 'published' | null;
+  removedAttributes?: string[];
 }
 
 const arrayValidator = (attribute: Schema['attributes'][string], options: ValidationOptions) => ({
@@ -46,7 +47,7 @@ const arrayValidator = (attribute: Schema['attributes'][string], options: Valida
     return true;
   },
 });
-
+const escapeRegex = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
  * TODO: should we create a Map to store these based on the hash of the schema?
  */
@@ -54,15 +55,37 @@ const createYupSchema = (
   attributes: Schema['attributes'] = {},
   components: ComponentsDictionary = {},
   options: ValidationOptions = { status: null }
-): yup.ObjectSchema<any> => {
-  const createModelSchema = (attributes: Schema['attributes']): yup.ObjectSchema<any> =>
+): yup.ObjectSchema<ObjectShape> => {
+  const createModelSchema = (
+    attributes: Schema['attributes'],
+    removedAttributes: string[] = []
+  ): yup.ObjectSchema<ObjectShape> =>
     yup
       .object()
       .shape(
         Object.entries(attributes).reduce<ObjectShape>((acc, [name, attribute]) => {
+          const getNestedPathsForAttribute = (removed: string[], attrName: string): string[] => {
+            const prefix = `${attrName}.`;
+            // Match both numeric indices [0] and __temp_key__ values [some_key]
+            const bracketRegex = new RegExp(`^${escapeRegex(attrName)}\\[[^\\]]+\\]\\.`);
+
+            return removed
+              .filter((p) => p.startsWith(prefix) || bracketRegex.test(p))
+              .map((p) =>
+                p.startsWith(prefix) ? p.slice(prefix.length) : p.replace(bracketRegex, '')
+              );
+          };
+
           if (DOCUMENT_META_FIELDS.includes(name)) {
             return acc;
           }
+
+          if (removedAttributes?.includes(name)) {
+            // If the attribute is not visible, we don't want to validate it
+            return acc;
+          }
+
+          const nestedRemoved = getNestedPathsForAttribute(removedAttributes, name);
 
           /**
            * These validations won't apply to every attribute
@@ -79,7 +102,7 @@ const createYupSchema = (
             addRegexValidation,
           ].map((fn) => fn(attribute, options));
 
-          const transformSchema = pipe(...validations);
+          const transformSchema = flow(...validations);
 
           switch (attribute.type) {
             case 'component': {
@@ -89,13 +112,13 @@ const createYupSchema = (
                 return {
                   ...acc,
                   [name]: transformSchema(
-                    yup.array().of(createModelSchema(attributes).nullable(false))
+                    yup.array().of(createModelSchema(attributes, nestedRemoved).nullable(false))
                   ).test(arrayValidator(attribute, options)),
                 };
               } else {
                 return {
                   ...acc,
-                  [name]: transformSchema(createModelSchema(attributes).nullable()),
+                  [name]: transformSchema(createModelSchema(attributes, nestedRemoved).nullable()),
                 };
               }
             }
@@ -120,11 +143,32 @@ const createYupSchema = (
                           return validation;
                         }
 
-                        return validation.concat(createModelSchema(attributes));
+                        return validation.concat(createModelSchema(attributes, nestedRemoved));
                       }
-                    ) as unknown as yup.ObjectSchema<any>
+                    ) as unknown as yup.ObjectSchema<ObjectShape>
                   )
                 ).test(arrayValidator(attribute, options)),
+              };
+            case 'media':
+              return {
+                ...acc,
+                // mixed().required() rejects null and undefined. An untouched multiple
+                // field is loaded as [], which would still publish.
+                [name]: transformSchema(
+                  attribute.multiple
+                    ? yup.mixed().test({
+                        name: 'media-required',
+                        message: translatedErrors.required,
+                        test(value: unknown) {
+                          if (options.status === 'draft' || !attribute.required) {
+                            return true;
+                          }
+
+                          return !Array.isArray(value) || value.length > 0;
+                        },
+                      })
+                    : yup.mixed()
+                ),
               };
             case 'relation':
               return {
@@ -171,7 +215,7 @@ const createYupSchema = (
        */
       .default(null);
 
-  return createModelSchema(attributes);
+  return createModelSchema(attributes, options.removedAttributes);
 };
 
 const createAttributeSchema = (
@@ -184,7 +228,7 @@ const createAttributeSchema = (
     case 'biginteger':
       return yup.string().matches(/^-?\d*$/);
     case 'boolean':
-      return yup.boolean();
+      return yup.boolean().nullable();
     case 'blocks':
       return yup.mixed().test('isBlocks', translatedErrors.json, (value) => {
         if (!value || Array.isArray(value)) {
@@ -215,7 +259,7 @@ const createAttributeSchema = (
           try {
             JSON.stringify(value);
             return true;
-          } catch (err) {
+          } catch {
             return false;
           }
         }
@@ -224,11 +268,12 @@ const createAttributeSchema = (
           JSON.parse(value);
 
           return true;
-        } catch (err) {
+        } catch {
           return false;
         }
       });
     case 'password':
+      return yup.string().nullable();
     case 'richtext':
     case 'string':
     case 'text':
@@ -272,7 +317,7 @@ const addNullableValidation: ValidationFn = () => (schema) => {
 };
 
 const addRequiredValidation: ValidationFn = (attribute, options) => (schema) => {
-  if (options.status === 'draft' || !attribute.required) {
+  if (options.status === 'draft' || !attribute.required || attribute.type === 'password') {
     return schema;
   }
 
@@ -331,7 +376,6 @@ const addMaxLengthValidation: ValidationFn =
 const addMinValidation: ValidationFn =
   (attribute, options) =>
   <TSchema extends AnySchema>(schema: TSchema): TSchema => {
-    // do not validate min for draft
     if (options.status === 'draft') {
       return schema;
     }
@@ -339,7 +383,7 @@ const addMinValidation: ValidationFn =
     if ('min' in attribute && 'min' in schema) {
       const min = toInteger(attribute.min);
 
-      if (min) {
+      if (min !== undefined) {
         return schema.min(min, {
           ...translatedErrors.min,
           values: {
@@ -358,7 +402,7 @@ const addMaxValidation: ValidationFn =
     if ('max' in attribute) {
       const max = toInteger(attribute.max);
 
-      if ('max' in schema && max) {
+      if ('max' in schema && max !== undefined) {
         return schema.max(max, {
           ...translatedErrors.max,
           values: {

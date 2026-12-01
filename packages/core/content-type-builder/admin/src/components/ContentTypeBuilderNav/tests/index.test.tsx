@@ -1,29 +1,32 @@
 /* eslint-disable check-file/filename-naming-convention */
 import { useState } from 'react';
 
-import { Layouts } from '@strapi/admin/strapi-admin';
-import { DesignSystemProvider } from '@strapi/design-system';
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@strapi/admin/strapi-admin/test';
 import { userEvent } from '@testing-library/user-event';
-import { IntlProvider } from 'react-intl';
-import { MemoryRouter } from 'react-router-dom';
 
+import { CTBSessionProvider } from '../../CTBSession/ctbSession';
 import { useDataManager } from '../../DataManager/useDataManager';
+import { createEmptyContentStructure } from '../../DataManager/utils/contentStructure';
 import { ContentTypeBuilderNav } from '../ContentTypeBuilderNav';
 
-import { mockData } from './mockData';
+import { mockFlatSections, mockFolderSections } from './mockData';
+
+import type { DataManagerContextValue } from '../../DataManager/DataManagerContext';
+import type { UID } from '@strapi/types';
 
 const mockSearchOnChange = jest.fn(); // Spy function
 
-jest.mock('../useContentTypeBuilderMenu.ts', () => {
+jest.mock('../hooks/useContentTypeBuilderMenu', () => {
   return {
     useContentTypeBuilderMenu: jest.fn(() => {
       const [searchValue, setSearchValue] = useState('');
 
       return {
-        menu: mockData,
+        flatSections: mockFlatSections,
+        folderSections: mockFolderSections,
         search: {
           value: searchValue,
+          clear: () => setSearchValue(''),
           onChange: (v: string) => {
             setSearchValue(v);
             mockSearchOnChange(v);
@@ -37,76 +40,117 @@ jest.mock('../useContentTypeBuilderMenu.ts', () => {
 const mockUndo = jest.fn();
 const mockRedo = jest.fn();
 const mockDiscardAllChanges = jest.fn();
+const mockDeleteFolderOnly = jest.fn();
+
+type DataManagerMockOptions = Partial<Omit<DataManagerContextValue, 'history'>> & {
+  history?: Partial<DataManagerContextValue['history']>;
+};
+
+const mockDataManager = ({
+  history,
+  ...overrides
+}: DataManagerMockOptions = {}): DataManagerContextValue => ({
+  isLoading: false,
+  addAttribute() {},
+  editAttribute() {},
+  moveAttribute() {},
+  addCustomFieldAttribute() {},
+  editCustomFieldAttribute() {},
+  attributeRenameMigrationMode: 'prompt-before-save',
+  strictRelations: false,
+  async confirmAttributeRenameMigration() {
+    return true;
+  },
+  addCreatedComponentToDynamicZone() {},
+  createComponentSchema() {},
+  createSchema() {},
+  changeDynamicZoneComponents() {},
+  removeAttribute() {},
+  deleteComponent() {},
+  deleteContentType() {},
+  removeComponentFromDynamicZone() {},
+  sortedContentTypesList: [],
+  updateComponentSchema() {},
+  updateComponentUid() {},
+  updateSchema() {},
+  initialComponents: {},
+  components: {},
+  componentsGroupedByCategory: {},
+  componentsThatHaveOtherComponentInTheirAttributes: [],
+  initialContentTypes: {},
+  contentTypes: {},
+  isInDevelopmentMode: true,
+  nestedComponents: [],
+  reservedNames: {
+    models: [],
+    attributes: [],
+  },
+  allComponentsCategories: [],
+  async saveSchema() {},
+  isModified: false,
+  isSaving: false,
+  async applyChange() {
+    return true;
+  },
+  contentStructure: createEmptyContentStructure(),
+  createFolder() {},
+  renameFolder() {},
+  moveFolder() {},
+  deleteFolderOnly: mockDeleteFolderOnly,
+  deleteFolderAndContent() {},
+  assignContentTypeToFolder() {},
+  reorderFolderChildren() {},
+  ...overrides,
+  history: {
+    canUndo: true,
+    canRedo: true,
+    canDiscardAll: true,
+    undo: mockUndo,
+    redo: mockRedo,
+    discardAllChanges: mockDiscardAllChanges,
+    ...history,
+  },
+});
 
 jest.mock('../../DataManager/useDataManager.ts', () => {
   return {
-    useDataManager: jest.fn(() => ({
-      saveSchema() {},
-      isModified: false,
-      history: {
-        canUndo: true,
-        canRedo: true,
-        canDiscardAll: true,
-        undo: mockUndo,
-        redo: mockRedo,
-        discardAllChanges: mockDiscardAllChanges,
-      },
-      isInDevelopmentMode: true,
-    })),
+    useDataManager: jest.fn(() => mockDataManager()),
   };
 });
 
 const mockedUseDataManager = jest.mocked(useDataManager);
 
-const makeApp = () => {
-  return (
-    <IntlProvider messages={{}} defaultLocale="en" textComponent="span" locale="en">
-      <DesignSystemProvider>
-        <MemoryRouter>
-          <Layouts.Root sideNav={<ContentTypeBuilderNav />}>
-            <div />
-          </Layouts.Root>
-        </MemoryRouter>
-      </DesignSystemProvider>
-    </IntlProvider>
-  );
-};
+const App = (
+  <CTBSessionProvider>
+    <ContentTypeBuilderNav />
+  </CTBSessionProvider>
+);
 
 describe('<ContentTypeBuilderNav />', () => {
   beforeEach(() => {
     mockUndo.mockClear();
     mockRedo.mockClear();
     mockDiscardAllChanges.mockClear();
-    mockedUseDataManager.mockImplementation(
-      () =>
-        ({
-          saveSchema() {},
-          isModified: true,
-          history: {
-            canUndo: true,
-            canRedo: true,
-            canDiscardAll: true,
-            undo: mockUndo,
-            redo: mockRedo,
-            discardAllChanges: mockDiscardAllChanges,
-          },
-          isInDevelopmentMode: true,
-        }) as any
-    );
+    mockDeleteFolderOnly.mockClear();
+    mockedUseDataManager.mockImplementation(() => mockDataManager({ isModified: true }));
 
     mockSearchOnChange.mockClear();
   });
 
   it('renders and matches the snapshot', () => {
-    const App = makeApp();
     const { container } = render(App);
+
+    // Normalize hidden DnD instructions so formatting does not create snapshot-only whitespace.
+    // eslint-disable-next-line testing-library/no-container, testing-library/no-node-access
+    container.querySelectorAll('[id^="DndDescribedBy"]').forEach((node) => {
+      node.textContent = node.textContent?.trim() ?? '';
+    });
 
     expect(container).toMatchSnapshot();
   });
 
   describe('save button', () => {
     it('should render the save button', () => {
-      const App = makeApp();
       const { getByRole } = render(App);
 
       const saveButton = getByRole('button', { name: /save/i });
@@ -114,18 +158,13 @@ describe('<ContentTypeBuilderNav />', () => {
     });
 
     it('should be disabled when there are no changes', () => {
-      const App = makeApp();
-
-      mockedUseDataManager.mockImplementationOnce(
-        () =>
-          ({
-            saveSchema() {},
-            isModified: false,
-            history: {
-              undo() {},
-            },
-            isInDevelopmentMode: true,
-          }) as any
+      mockedUseDataManager.mockImplementationOnce(() =>
+        mockDataManager({
+          isModified: false,
+          history: {
+            undo() {},
+          },
+        })
       );
 
       const { getByRole } = render(App);
@@ -137,18 +176,14 @@ describe('<ContentTypeBuilderNav />', () => {
     it.each([true, false])(
       'should be disabled when not in development mode & isModified=%s',
       (isModified) => {
-        const App = makeApp();
-
-        mockedUseDataManager.mockImplementation(
-          () =>
-            ({
-              saveSchema() {},
-              isModified,
-              history: {
-                undo() {},
-              },
-              isInDevelopmentMode: false,
-            }) as any
+        mockedUseDataManager.mockImplementation(() =>
+          mockDataManager({
+            isModified,
+            history: {
+              undo() {},
+            },
+            isInDevelopmentMode: false,
+          })
         );
 
         const { getByRole } = render(App);
@@ -159,18 +194,13 @@ describe('<ContentTypeBuilderNav />', () => {
     );
 
     it('should be enabled when there are changes', () => {
-      const App = makeApp();
-
-      mockedUseDataManager.mockImplementation(
-        () =>
-          ({
-            saveSchema() {},
-            isModified: true,
-            history: {
-              undo() {},
-            },
-            isInDevelopmentMode: true,
-          }) as any
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({
+          isModified: true,
+          history: {
+            undo() {},
+          },
+        })
       );
 
       const { getByRole } = render(App);
@@ -180,10 +210,63 @@ describe('<ContentTypeBuilderNav />', () => {
     });
   });
 
+  it('blocks folder-only deletion from navigation when reparenting would collide by case', async () => {
+    const user = userEvent.setup();
+    const contentStructure = createEmptyContentStructure();
+    contentStructure.sections.collectionTypes.groups = [
+      {
+        id: 'grp_root',
+        name: 'Root',
+        parent: null,
+        status: 'UNCHANGED',
+        children: [
+          { type: 'group', id: 'grp_delete' },
+          { type: 'group', id: 'grp_existing' },
+        ],
+      },
+      {
+        id: 'grp_delete',
+        name: 'Delete',
+        parent: 'grp_root',
+        status: 'UNCHANGED',
+        children: [{ type: 'group', id: 'grp_child' }],
+      },
+      {
+        id: 'grp_child',
+        name: 'Blog',
+        parent: 'grp_delete',
+        status: 'UNCHANGED',
+        children: [],
+      },
+      {
+        id: 'grp_existing',
+        name: 'blog',
+        parent: 'grp_root',
+        status: 'UNCHANGED',
+        children: [],
+      },
+    ];
+    mockedUseDataManager.mockImplementation(() =>
+      mockDataManager({ contentStructure, deleteFolderOnly: mockDeleteFolderOnly })
+    );
+
+    render(App);
+
+    await user.click(screen.getByRole('button', { name: 'Actions for Delete' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete folder' }));
+
+    expect(
+      screen.getByText(
+        'This folder cannot be deleted because these folder names already exist in its destination: Blog.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Yes, delete' })).toBeDisabled();
+    expect(mockDeleteFolderOnly).not.toHaveBeenCalled();
+  });
+
   describe('unde redo discardAllChanges', () => {
     it('should render the undo item', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
       render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -194,7 +277,7 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should render the redo item', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
+
       render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -205,7 +288,7 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should render the discard item', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
+
       render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -216,18 +299,15 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should render the undo item as disabled if not in development mode', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
 
-      mockedUseDataManager.mockImplementation(
-        () =>
-          ({
-            saveSchema() {},
-            history: {
-              canUndo: true,
-              undo: mockUndo,
-            },
-            isInDevelopmentMode: false,
-          }) as any
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({
+          history: {
+            canUndo: true,
+            undo: mockUndo,
+          },
+          isInDevelopmentMode: false,
+        })
       );
 
       render(App);
@@ -241,18 +321,15 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should render the redo item as disabled if not in development mode', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
 
-      mockedUseDataManager.mockImplementation(
-        () =>
-          ({
-            saveSchema() {},
-            history: {
-              canRedo: true,
-              redo: mockRedo,
-            },
-            isInDevelopmentMode: false,
-          }) as any
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({
+          history: {
+            canRedo: true,
+            redo: mockRedo,
+          },
+          isInDevelopmentMode: false,
+        })
       );
 
       render(App);
@@ -266,18 +343,15 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should render the discard item as disabled if not in development mode', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
 
-      mockedUseDataManager.mockImplementation(
-        () =>
-          ({
-            saveSchema() {},
-            history: {
-              canDiscardAll: true,
-              discardAllChanges: mockDiscardAllChanges,
-            },
-            isInDevelopmentMode: false,
-          }) as any
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({
+          history: {
+            canDiscardAll: true,
+            discardAllChanges: mockDiscardAllChanges,
+          },
+          isInDevelopmentMode: false,
+        })
       );
 
       render(App);
@@ -298,19 +372,16 @@ describe('<ContentTypeBuilderNav />', () => {
       },
     ])('should enable the undo item when there are changes to undo', async (opts) => {
       const user = userEvent.setup();
-      const App = makeApp();
 
-      mockedUseDataManager.mockImplementation(
-        () =>
-          ({
-            ...opts,
-            saveSchema() {},
-            history: {
-              canUndo: true,
-              undo: mockUndo,
-            },
-            isInDevelopmentMode: true,
-          }) as any
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({
+          ...opts,
+          history: {
+            canUndo: true,
+            undo: mockUndo,
+          },
+          isInDevelopmentMode: true,
+        })
       );
 
       render(App);
@@ -331,19 +402,16 @@ describe('<ContentTypeBuilderNav />', () => {
       },
     ])('should enable the redo item when there are changes to redo', async (opts) => {
       const user = userEvent.setup();
-      const App = makeApp();
 
-      mockedUseDataManager.mockImplementation(
-        () =>
-          ({
-            ...opts,
-            saveSchema() {},
-            history: {
-              canRedo: true,
-              redo: mockRedo,
-            },
-            isInDevelopmentMode: true,
-          }) as any
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({
+          ...opts,
+          history: {
+            canRedo: true,
+            redo: mockRedo,
+          },
+          isInDevelopmentMode: true,
+        })
       );
 
       render(App);
@@ -364,19 +432,16 @@ describe('<ContentTypeBuilderNav />', () => {
       },
     ])('should enable the discard item when there are changes to discard', async (opts) => {
       const user = userEvent.setup();
-      const App = makeApp();
 
-      mockedUseDataManager.mockImplementation(
-        () =>
-          ({
-            ...opts,
-            saveSchema() {},
-            history: {
-              canDiscardAll: true,
-              discardAllChanges: mockDiscardAllChanges,
-            },
-            isInDevelopmentMode: true,
-          }) as any
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({
+          ...opts,
+          history: {
+            canDiscardAll: true,
+            discardAllChanges: mockDiscardAllChanges,
+          },
+          isInDevelopmentMode: true,
+        })
       );
 
       render(App);
@@ -390,7 +455,7 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should open the discard confirmation modal', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
+
       const { getByRole } = render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -406,7 +471,7 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should close the discard confirmation modal', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
+
       render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -427,7 +492,7 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should call discardChanges after confirm', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
+
       render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -444,7 +509,7 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should call undoHandler', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
+
       render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -459,7 +524,7 @@ describe('<ContentTypeBuilderNav />', () => {
 
     it('should call redoHandler', async () => {
       const user = userEvent.setup();
-      const App = makeApp();
+
       render(App);
 
       const moreActionsButton = screen.getByRole('button', { name: /More actions/i });
@@ -476,19 +541,17 @@ describe('<ContentTypeBuilderNav />', () => {
 
   describe('search', () => {
     it('should render the search input', () => {
-      const App = makeApp();
       render(App);
 
-      expect(screen.getByRole('textbox', { name: /search/i })).toBeInTheDocument();
+      expect(screen.getByRole('searchbox', { name: /search/i })).toBeInTheDocument();
     });
 
     it('Should call search.onChange when the input value changes', async () => {
       const user = userEvent.setup();
 
-      const App = makeApp();
       render(App);
 
-      const input = screen.getByRole('textbox', { name: /search/i });
+      const input = screen.getByRole('searchbox', { name: /search/i });
       await user.type(input, 'test');
 
       expect(input).toHaveValue('test');
@@ -498,10 +561,9 @@ describe('<ContentTypeBuilderNav />', () => {
     it('Should clear the search input when the clear button is clicked', async () => {
       const user = userEvent.setup();
 
-      const App = makeApp();
       render(App);
 
-      const input = screen.getByRole('textbox', { name: /search/i });
+      const input = screen.getByRole('searchbox', { name: /search/i });
       await user.type(input, 'test');
 
       expect(input).toHaveValue('test');
@@ -511,6 +573,87 @@ describe('<ContentTypeBuilderNav />', () => {
 
       expect(input).toHaveValue('');
       expect(mockSearchOnChange).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  describe('folder navigation', () => {
+    // A collection-types structure where "category" is nested inside a "Blog"
+    // folder and "address" is left at the section root.
+    const withBlogFolder = (): DataManagerContextValue['contentStructure'] => {
+      const structure = createEmptyContentStructure();
+
+      structure.sections.collectionTypes.groups = [
+        {
+          id: 'grp_blog',
+          name: 'Blog',
+          parent: null,
+          status: 'UNCHANGED',
+          children: [{ type: 'contentType', uid: 'api::category.category' as UID.ContentType }],
+        },
+      ];
+
+      return structure;
+    };
+
+    it('renders each folder section with its content-type links', () => {
+      render(App);
+
+      expect(screen.getByRole('link', { name: 'address' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'category' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Homepage' })).toBeInTheDocument();
+    });
+
+    it('nests a content type inside its folder', () => {
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({ isModified: true, contentStructure: withBlogFolder() })
+      );
+
+      render(App);
+
+      // The folder row exposes a toggle button labelled with the folder name.
+      expect(screen.getByRole('button', { name: 'Blog' })).toBeInTheDocument();
+      // Grouped and ungrouped content types both render.
+      expect(screen.getByRole('link', { name: 'category' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'address' })).toBeInTheDocument();
+    });
+
+    it('collapses a folder, hiding its content types', async () => {
+      const user = userEvent.setup();
+
+      mockedUseDataManager.mockImplementation(() =>
+        mockDataManager({ isModified: true, contentStructure: withBlogFolder() })
+      );
+
+      render(App);
+
+      const folderToggle = screen.getByRole('button', { name: 'Blog' });
+      expect(folderToggle).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('link', { name: 'category' })).toBeInTheDocument();
+
+      await user.click(folderToggle);
+
+      expect(screen.getByRole('button', { name: 'Blog' })).toHaveAttribute(
+        'aria-expanded',
+        'false'
+      );
+      // The nested content type is gone; the ungrouped one stays.
+      expect(screen.queryByRole('link', { name: 'category' })).not.toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'address' })).toBeInTheDocument();
+    });
+
+    it('filters the folder tree by the search value', async () => {
+      const user = userEvent.setup();
+
+      render(App);
+
+      expect(screen.getByRole('link', { name: 'address' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'category' })).toBeInTheDocument();
+
+      const input = screen.getByRole('searchbox', { name: /search/i });
+      await user.type(input, 'address');
+
+      expect(screen.getByRole('link', { name: 'address' })).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'category' })).not.toBeInTheDocument();
     });
   });
 });

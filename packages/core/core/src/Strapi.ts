@@ -1,18 +1,18 @@
-import * as globalAgent from 'global-agent';
+import { bootstrap as bootstrapGlobalAgent } from 'global-agent';
 import path from 'path';
 import _ from 'lodash';
-import { isFunction } from 'lodash/fp';
 import { Logger, createLogger } from '@strapi/logger';
 import { Database } from '@strapi/database';
 
 import type { Core, Modules, UID, Schema } from '@strapi/types';
 
-import tsUtils from '@strapi/typescript-utils';
 import { loadConfiguration } from './configuration';
+import { warnDeprecatedServerConfig } from './configuration/server-config';
 
 import * as factories from './factories';
 
 import * as utils from './utils';
+import { detectCustomizations } from './utils/detect-customizations';
 import { Container } from './container';
 import createStrapiFs from './services/fs';
 import createEventHub from './services/event-hub';
@@ -29,23 +29,54 @@ import createAuth from './services/auth';
 import createCustomFields from './services/custom-fields';
 import createContentAPI from './services/content-api';
 import getNumberOfDynamicZones from './services/utils/dynamic-zones';
+import getNumberOfConditionalFields from './services/utils/conditional-fields';
 import { FeaturesService, createFeaturesService } from './services/features';
 import { createDocumentService } from './services/document-service';
+import { createLocalizationService } from './services/localization';
+import { createContentSourceMapsService } from './services/content-source-maps';
+import { warnAboutRoutesAddedAfterRouting } from './services/server/late-routes';
 
 import { coreStoreModel } from './services/core-store';
 import { createConfigProvider } from './services/config';
+
+import { cleanComponentJoinTable } from './services/document-service/utils/clean-component-join-table';
+import { createContentAPISchemaRegistry } from './core-api/routes/validation/schema-registry';
+
+// Lazy: only resolved when `useTypescriptMigrations` is true (default false)
+let lazyTsUtils: typeof import('@strapi/typescript-utils') | undefined;
+const tsUtils = (): typeof import('@strapi/typescript-utils') => {
+  if (!lazyTsUtils) {
+    lazyTsUtils = require('@strapi/typescript-utils');
+  }
+  return lazyTsUtils as typeof import('@strapi/typescript-utils');
+};
 
 class Strapi extends Container implements Core.Strapi {
   app: any;
 
   isLoaded: boolean = false;
 
+  /**
+   * destroy() can run twice: a transfer provider closes the instance, then the
+   * CLI calls destroy() again. The second call returns once the first has
+   * succeeded. A call that overlaps one in progress shares its promise. A call
+   * that failed can run again, from the step that did not finish.
+   */
+  private destroyed = false;
+
+  private destroyPromise?: Promise<void>;
+
+  private destroyStage?: number;
+
   internal_config: Record<string, unknown> = {};
+
+  private readonly openOnStart: boolean | undefined;
 
   constructor(opts: StrapiOptions) {
     super();
 
     this.internal_config = loadConfiguration(opts);
+    this.openOnStart = opts.open;
 
     this.registerInternalServices();
 
@@ -56,6 +87,10 @@ class Strapi extends Container implements Core.Strapi {
 
   get admin(): Core.Module {
     return this.get('admin');
+  }
+
+  get ai(): Modules.AI.AiNamespace {
+    return this.get('ai');
   }
 
   get EE(): boolean {
@@ -101,6 +136,10 @@ class Strapi extends Container implements Core.Strapi {
     return this.get('documents');
   }
 
+  get localization(): Modules.Localization.Service {
+    return this.get('localization');
+  }
+
   get features(): FeaturesService {
     return this.get('features');
   }
@@ -135,6 +174,10 @@ class Strapi extends Container implements Core.Strapi {
 
   get telemetry(): Modules.Metrics.TelemetryService {
     return this.get('telemetry');
+  }
+
+  get sessionManager(): Modules.SessionManager.SessionManagerService {
+    return this.get('sessionManager');
   }
 
   get store(): Modules.CoreStore.CoreStore {
@@ -221,6 +264,10 @@ class Strapi extends Container implements Core.Strapi {
     return this.get('content-api');
   }
 
+  get contentAPISchemaRegistry(): Core.ContentAPISchemaRegistry {
+    return this.get('content-api-schema-registry');
+  }
+
   get sanitizers() {
     return this.get('sanitizers');
   }
@@ -253,10 +300,13 @@ class Strapi extends Container implements Core.Strapi {
       ...config.get('server.logger.config'),
     });
 
+    warnDeprecatedServerConfig(config, logger);
+
     // Instantiate the Strapi container
     this.add('config', () => config)
       .add('query-params', createQueryParamService(this))
       .add('content-api', createContentAPI(this))
+      .add('content-api-schema-registry', () => createContentAPISchemaRegistry())
       .add('auth', createAuth())
       .add('server', () => createServer(this))
       .add('fs', () => createStrapiFs(this))
@@ -270,14 +320,16 @@ class Strapi extends Container implements Core.Strapi {
       .add('entityValidator', entityValidator)
       .add('entityService', () => createEntityService({ strapi: this, db: this.db }))
       .add('documents', () => createDocumentService(this))
+      .add('localization', () => createLocalizationService())
       .add('db', () => {
-        const tsDir = tsUtils.resolveOutDirSync(this.dirs.app.root);
-        const tsMigrationsEnabled =
-          this.config.get('database.settings.useTypescriptMigrations') === true && tsDir;
+        const useTSM = this.config.get('database.settings.useTypescriptMigrations') === true;
+        const tsDir = useTSM ? tsUtils().resolveOutDirSync(this.dirs.app.root) : null;
+        const tsMigrationsEnabled = useTSM && tsDir;
         const projectDir = tsMigrationsEnabled ? tsDir : this.dirs.app.root;
         return new Database(
           _.merge(this.config.get('database'), {
             logger,
+            getPhase: () => (this.isLoaded ? 'runtime' : 'boot'),
             settings: {
               migrations: {
                 dir: path.join(projectDir, 'database/migrations'),
@@ -286,7 +338,8 @@ class Strapi extends Container implements Core.Strapi {
           })
         );
       })
-      .add('reload', () => createReloader(this));
+      .add('reload', () => createReloader(this))
+      .add('content-source-maps', () => createContentSourceMapsService(this));
   }
 
   sendStartupTelemetry() {
@@ -301,11 +354,12 @@ class Strapi extends Container implements Core.Strapi {
           numberOfAllContentTypes: _.size(this.contentTypes), // TODO: V5: This event should be renamed numberOfContentTypes in V5 as the name is already taken to describe the number of content types using i18n.
           numberOfComponents: _.size(this.components),
           numberOfDynamicZones: getNumberOfDynamicZones(),
+          numberOfConditionalFields: getNumberOfConditionalFields(),
           numberOfCustomControllers: Object.values<Core.Controller>(this.controllers).filter(
             // TODO: Fix this at the content API loader level to prevent future types issues
             (controller) => controller !== undefined && factories.isCustomController(controller)
           ).length,
-          environment: this.config.environment,
+          environment: this.config.get('environment'),
           // TODO: to add back
           // providers: this.config.installedProviders,
         },
@@ -313,16 +367,23 @@ class Strapi extends Container implements Core.Strapi {
       .catch(this.log.error);
   }
 
-  async openAdmin({ isInitialized }: { isInitialized: boolean }) {
-    const shouldOpenAdmin =
-      this.config.get('environment') === 'development' &&
-      this.config.get('admin.autoOpen', true) !== false;
+  getCustomizations() {
+    return detectCustomizations(this);
+  }
 
-    if (shouldOpenAdmin && !isInitialized) {
+  async openAdmin({ isInitialized }: { isInitialized: boolean }) {
+    const shouldOpen = utils.shouldOpenAdmin({
+      environment: this.config.get('environment'),
+      autoOpen: this.config.get('admin.autoOpen', true),
+      open: this.openOnStart,
+      isInitialized,
+    });
+
+    if (shouldOpen) {
       try {
         await utils.openBrowser(this.config);
         this.telemetry.send('didOpenTab');
-      } catch (e) {
+      } catch {
         this.telemetry.send('didNotOpenTab');
       }
     }
@@ -439,11 +500,29 @@ class Strapi extends Container implements Core.Strapi {
       contentTypes: this.contentTypes,
     });
 
+    // NOTE: commenting out repair logic for now as it is causing relationship loss in some cases
+    // will revisit soon in the future PR
+
     const status = await this.db.schema.sync();
 
-    // if schemas have changed, run repairs
+    // // if schemas have changed, run repairs
     if (status === 'CHANGED') {
       await this.db.repair.removeOrphanMorphType({ pivot: 'component_type' });
+      await this.db.repair.removeOrphanMorphType({ pivot: 'related_type' });
+    }
+
+    const alreadyRanComponentRepair = await this.store.get({
+      type: 'strapi',
+      key: 'unidirectional-join-table-repair-ran',
+    });
+
+    if (!alreadyRanComponentRepair) {
+      await this.db.repair.processUnidirectionalJoinTables(cleanComponentJoinTable);
+      await this.store.set({
+        type: 'strapi',
+        key: 'unidirectional-join-table-repair-ran',
+        value: true,
+      });
     }
 
     if (this.EE) {
@@ -475,6 +554,11 @@ class Strapi extends Container implements Core.Strapi {
 
     await this.runUserLifecycles(utils.LIFECYCLES.BOOTSTRAP);
 
+    // Runs once every module, provider and the app have bootstrapped
+    await this.hook('strapi::app.afterBootstrap').call();
+
+    warnAboutRoutesAddedAfterRouting(this);
+
     return this;
   }
 
@@ -487,7 +571,7 @@ class Strapi extends Container implements Core.Strapi {
       return;
     }
 
-    globalAgent.bootstrap();
+    bootstrapGlobalAgent();
 
     if (httpProxy) {
       this.log.info(`Using HTTP proxy: ${httpProxy}`);
@@ -501,27 +585,76 @@ class Strapi extends Container implements Core.Strapi {
   }
 
   async destroy() {
-    this.log.info('Shutting down Strapi');
-    await this.runPluginsLifecycles(utils.LIFECYCLES.DESTROY);
-
-    for (const provider of providers) {
-      await provider.destroy?.(this);
+    if (this.destroyed) {
+      return;
     }
 
-    await this.runUserLifecycles(utils.LIFECYCLES.DESTROY);
+    if (!this.destroyPromise) {
+      this.destroyPromise = this.shutdown().catch((error) => {
+        this.destroyPromise = undefined;
+        throw error;
+      });
+    }
 
-    await this.server.destroy();
+    return this.destroyPromise;
+  }
 
-    this.eventHub.destroy();
+  private async shutdown() {
+    if ((this.destroyStage ?? 0) < 1) {
+      this.log.info('Shutting down Strapi');
+      await this.runPluginsLifecycles(utils.LIFECYCLES.DESTROY);
+      this.destroyStage = 1;
+    }
 
-    await this.db?.destroy();
+    if ((this.destroyStage ?? 0) < 2) {
+      for (const provider of providers) {
+        await provider.destroy?.(this);
+      }
+      this.destroyStage = 2;
+    }
 
-    process.removeAllListeners();
+    if ((this.destroyStage ?? 0) < 3) {
+      await this.runUserLifecycles(utils.LIFECYCLES.DESTROY);
+      this.destroyStage = 3;
+    }
 
-    // @ts-expect-error: Allow clean delete of global.strapi to allow re-instanciation
-    delete global.strapi;
+    if ((this.destroyStage ?? 0) < 4) {
+      await this.server.destroy();
+      this.destroyStage = 4;
+    }
 
-    this.log.info('Strapi has been shut down');
+    if ((this.destroyStage ?? 0) < 5) {
+      this.eventHub.destroy();
+      this.destroyStage = 5;
+    }
+
+    if ((this.destroyStage ?? 0) < 6) {
+      await this.db?.destroy();
+      this.destroyStage = 6;
+    }
+
+    if ((this.destroyStage ?? 0) < 7) {
+      process.removeAllListeners();
+      this.destroyStage = 7;
+    }
+
+    if ((this.destroyStage ?? 0) < 8) {
+      // @ts-expect-error: Allow clean delete of global.strapi to allow re-instanciation
+      delete global.strapi;
+      this.destroyStage = 8;
+    }
+
+    this.app = undefined;
+    this.isLoaded = false;
+
+    if ((this.destroyStage ?? 0) < 9) {
+      // The container stays registered. API tests keep this object, and the
+      // test helper clears the service maps after destroy() succeeds.
+      this.log.info('Strapi has been shut down');
+      this.destroyStage = 9;
+    }
+
+    this.destroyed = true;
   }
 
   async runPluginsLifecycles(lifecycleName: 'register' | 'bootstrap' | 'destroy') {
@@ -532,7 +665,7 @@ class Strapi extends Container implements Core.Strapi {
   async runUserLifecycles(lifecycleName: 'register' | 'bootstrap' | 'destroy') {
     // user
     const userLifecycleFunction = this.app && this.app[lifecycleName];
-    if (isFunction(userLifecycleFunction)) {
+    if (typeof userLifecycleFunction === 'function') {
       await userLifecycleFunction({ strapi: this });
     }
   }
@@ -540,13 +673,20 @@ class Strapi extends Container implements Core.Strapi {
   getModel(uid: UID.ContentType): Schema.ContentType;
   getModel(uid: UID.Component): Schema.Component;
   getModel<TUID extends UID.Schema>(uid: TUID): Schema.ContentType | Schema.Component | undefined {
-    if (uid in this.contentTypes) {
-      return this.contentTypes[uid as UID.ContentType];
+    // Looked up on the registries directly rather than through the `contentTypes` /
+    // `components` getters. Those getters call `getAll()`, and the content-type registry
+    // builds a fresh copy of every registered schema on each call. Reading `uid in
+    // this.contentTypes` and then `this.contentTypes[uid]` therefore built that copy
+    // twice per lookup, and a component uid built it four times over. `getModel` runs
+    // once per relation, component, media and dynamic-zone node of every sanitized
+    // response, which made this the single hottest path in a REST request.
+    const contentType = this.get('content-types').get(uid as UID.ContentType);
+
+    if (contentType !== undefined) {
+      return contentType;
     }
 
-    if (uid in this.components) {
-      return this.components[uid as UID.Component];
-    }
+    return this.get('components').get(uid as UID.Component);
   }
 
   /**
@@ -562,6 +702,12 @@ export interface StrapiOptions {
   distDir: string;
   autoReload?: boolean;
   serveAdminPanel?: boolean;
+  /**
+   * Open the admin in a browser after the server listens, in development only. `true` always
+   * opens it, `false` never does. `undefined` keeps the default: only when no admin user exists
+   * and `admin.autoOpen` is not `false`. Not part of the app config.
+   */
+  open?: boolean;
 }
 
 export default Strapi;

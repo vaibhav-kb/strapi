@@ -3,57 +3,45 @@ import * as React from 'react';
 import {
   useAPIErrorHandler,
   useNotification,
-  useAuth,
   useRBAC,
   isFetchError,
 } from '@strapi/admin/strapi-admin';
-import { Flex, Typography, Menu, AccessibleIcon } from '@strapi/design-system';
+import { Menu, AccessibleIcon, IconButton } from '@strapi/design-system';
 import { Cross, More, Pencil } from '@strapi/icons';
 import { useIntl } from 'react-intl';
 import { NavLink } from 'react-router-dom';
 import { styled } from 'styled-components';
 
-import { DeleteReleaseAction, ReleaseAction } from '../../../shared/contracts/release-actions';
+import { DeleteReleaseAction } from '../../../shared/contracts/release-actions';
 import { Release } from '../../../shared/contracts/releases';
 import { PERMISSIONS } from '../constants';
 import { useDeleteReleaseActionMutation } from '../services/release';
 
-const StyledMenuItem = styled(Menu.Item)<{ $variant?: 'neutral' | 'danger' }>`
-  &:hover {
-    background: ${({ theme, $variant = 'neutral' }) => theme.colors[`${$variant}100`]};
-
-    svg {
-      fill: ${({ theme, $variant = 'neutral' }) => theme.colors[`${$variant}600`]};
-    }
-
-    a {
-      color: ${({ theme }) => theme.colors.neutral800};
-    }
-  }
-
-  svg {
-    color: ${({ theme, $variant = 'neutral' }) => theme.colors[`${$variant}500`]};
-  }
-
-  span {
-    color: ${({ theme, $variant = 'neutral' }) => theme.colors[`${$variant}800`]};
-  }
-
+// TODO: has to be fixed in the DS - https://github.com/strapi/design-system/issues/1934
+const StyledMenuLink = styled(Menu.Item)`
   span,
-  a {
-    width: 100%;
+  &:hover span {
+    color: ${({ theme }) => theme.colors['neutral800']};
+  }
+
+  svg path,
+  &:hover svg path {
+    fill: ${({ theme }) => theme.colors['neutral500']};
   }
 `;
 
 /* -------------------------------------------------------------------------------------------------
- * DeleteReleaseActionItemProps
+ * useDeleteReleaseAction
  * -----------------------------------------------------------------------------------------------*/
 interface DeleteReleaseActionItemProps {
   releaseId: DeleteReleaseAction.Request['params']['releaseId'];
   actionId: DeleteReleaseAction.Request['params']['actionId'];
 }
 
-const DeleteReleaseActionItem = ({ releaseId, actionId }: DeleteReleaseActionItemProps) => {
+/**
+ * "Remove from release", shared by the "..." menu item and the inline icon button
+ */
+const useDeleteReleaseAction = ({ releaseId, actionId }: DeleteReleaseActionItemProps) => {
   const { formatMessage } = useIntl();
   const { toggleNotification } = useNotification();
   const { formatAPIError } = useAPIErrorHandler();
@@ -97,92 +85,49 @@ const DeleteReleaseActionItem = ({ releaseId, actionId }: DeleteReleaseActionIte
     }
   };
 
+  return {
+    canDeleteAction,
+    handleDeleteAction,
+    label: formatMessage({
+      id: 'content-releases.content-manager-edit-view.remove-from-release',
+      defaultMessage: 'Remove from release',
+    }),
+  };
+};
+
+/* -------------------------------------------------------------------------------------------------
+ * DeleteReleaseActionItem
+ * -----------------------------------------------------------------------------------------------*/
+const DeleteReleaseActionItem = (props: DeleteReleaseActionItemProps) => {
+  const { canDeleteAction, handleDeleteAction, label } = useDeleteReleaseAction(props);
+
   if (!canDeleteAction) {
     return null;
   }
 
   return (
-    <StyledMenuItem $variant="danger" onSelect={handleDeleteAction}>
-      <Flex gap={2}>
-        <Cross width="1.6rem" height="1.6rem" />
-        <Typography textColor="danger600" variant="omega">
-          {formatMessage({
-            id: 'content-releases.content-manager-edit-view.remove-from-release',
-            defaultMessage: 'Remove from release',
-          })}
-        </Typography>
-      </Flex>
-    </StyledMenuItem>
+    <Menu.Item variant="danger" startIcon={<Cross />} onSelect={handleDeleteAction}>
+      {label}
+    </Menu.Item>
   );
 };
 
 /* -------------------------------------------------------------------------------------------------
- * ReleaseActionEntryLinkItem
+ * DeleteReleaseActionButton
  * -----------------------------------------------------------------------------------------------*/
-interface ReleaseActionEntryLinkItemProps {
-  contentTypeUid: ReleaseAction['contentType'];
-  documentId: ReleaseAction['entry']['documentId'];
-  locale: ReleaseAction['locale'];
-}
+// Same "Remove from release" action as DeleteReleaseActionItem, rendered as a direct icon button for
+// rows that show their actions inline (next to the open-entry eye) instead of inside the "..." menu.
+const DeleteReleaseActionButton = (props: DeleteReleaseActionItemProps) => {
+  const { canDeleteAction, handleDeleteAction, label } = useDeleteReleaseAction(props);
 
-const ReleaseActionEntryLinkItem = ({
-  contentTypeUid,
-  documentId,
-  locale,
-}: ReleaseActionEntryLinkItemProps) => {
-  const { formatMessage } = useIntl();
-  const userPermissions = useAuth('ReleaseActionEntryLinkItem', (state) => state.permissions);
-
-  // Confirm user has permissions to access the entry for the given locale
-  const canUpdateEntryForLocale = React.useMemo(() => {
-    const updatePermissions = userPermissions.find(
-      (permission) =>
-        permission.subject === contentTypeUid &&
-        permission.action === 'plugin::content-manager.explorer.update'
-    );
-
-    if (!updatePermissions) {
-      return false;
-    }
-
-    return Boolean(!locale || updatePermissions.properties?.locales?.includes(locale));
-  }, [contentTypeUid, locale, userPermissions]);
-
-  const {
-    allowedActions: { canUpdate: canUpdateContentType },
-  } = useRBAC({
-    updateContentType: [
-      {
-        action: 'plugin::content-manager.explorer.update',
-        subject: contentTypeUid,
-      },
-    ],
-  });
-
-  if (!canUpdateContentType || !canUpdateEntryForLocale) {
+  if (!canDeleteAction) {
     return null;
   }
 
   return (
-    <StyledMenuItem
-      /* @ts-expect-error inference isn't working in DS */
-      tag={NavLink}
-      isLink
-      to={{
-        pathname: `/content-manager/collection-types/${contentTypeUid}/${documentId}`,
-        search: locale && `?plugins[i18n][locale]=${locale}`,
-      }}
-    >
-      <Flex gap={2}>
-        <Pencil width="1.6rem" height="1.6rem" />
-        <Typography variant="omega">
-          {formatMessage({
-            id: 'content-releases.content-manager-edit-view.edit-entry',
-            defaultMessage: 'Edit entry',
-          })}
-        </Typography>
-      </Flex>
-    </StyledMenuItem>
+    <IconButton variant="ghost" onClick={handleDeleteAction} label={label}>
+      <Cross />
+    </IconButton>
   );
 };
 
@@ -197,18 +142,18 @@ const EditReleaseItem = ({ releaseId }: EditReleaseItemProps) => {
   const { formatMessage } = useIntl();
 
   return (
-    /* @ts-expect-error inference isn't working in DS */
-    <StyledMenuItem tag={NavLink} isLink to={`/plugins/content-releases/${releaseId}`}>
-      <Flex gap={2}>
-        <Pencil width="1.6rem" height="1.6rem" />
-        <Typography textColor="neutral800" variant="omega">
-          {formatMessage({
-            id: 'content-releases.content-manager-edit-view.edit-release',
-            defaultMessage: 'Edit release',
-          })}
-        </Typography>
-      </Flex>
-    </StyledMenuItem>
+    <StyledMenuLink
+      /* @ts-expect-error inference isn't working in DS */
+      tag={NavLink}
+      isLink
+      to={`/plugins/content-releases/${releaseId}`}
+      startIcon={<Pencil />}
+    >
+      {formatMessage({
+        id: 'content-releases.content-manager-edit-view.edit-release',
+        defaultMessage: 'Edit release',
+      })}
+    </StyledMenuLink>
   );
 };
 
@@ -230,16 +175,21 @@ const Root = ({ children }: RootProps) => {
     // A user can access the dropdown if they have permissions to delete a release-action OR update a release
     allowedActions.canDeleteAction || allowedActions.canUpdate ? (
       <Menu.Root>
-        <StyledMoreButton variant="tertiary" endIcon={null} paddingLeft="7px" paddingRight="7px">
-          <AccessibleIcon
-            label={formatMessage({
-              id: 'content-releases.content-manager-edit-view.release-action-menu',
-              defaultMessage: 'Release action options',
-            })}
-          >
-            <More />
-          </AccessibleIcon>
-        </StyledMoreButton>
+        <StyledMoreButton
+          variant="tertiary"
+          endIcon={null}
+          tag={IconButton}
+          icon={
+            <AccessibleIcon
+              label={formatMessage({
+                id: 'content-releases.content-manager-edit-view.release-action-menu',
+                defaultMessage: 'Release action options',
+              })}
+            >
+              <More />
+            </AccessibleIcon>
+          }
+        />
         <Menu.Content top={1} popoverPlacement="bottom-end">
           {children}
         </Menu.Content>
@@ -258,5 +208,5 @@ export const ReleaseActionMenu = {
   Root,
   EditReleaseItem,
   DeleteReleaseActionItem,
-  ReleaseActionEntryLinkItem,
+  DeleteReleaseActionButton,
 };

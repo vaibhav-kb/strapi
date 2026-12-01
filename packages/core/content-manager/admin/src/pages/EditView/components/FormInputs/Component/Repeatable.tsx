@@ -1,9 +1,11 @@
 import * as React from 'react';
 
-import { useField, useNotification, useForm } from '@strapi/admin/strapi-admin';
+import { useField, useNotification, useForm, useIsDesktop } from '@strapi/admin/strapi-admin';
 import {
+  Badge,
   Box,
   Flex,
+  Menu,
   TextButton,
   VisuallyHidden,
   Accordion,
@@ -11,37 +13,47 @@ import {
   useComposedRefs,
   BoxComponent,
 } from '@strapi/design-system';
-import { Plus, Drag, Trash } from '@strapi/icons';
+import { Plus, Drag, Trash, ArrowUp, ArrowDown } from '@strapi/icons';
 import { getEmptyImage } from 'react-dnd-html5-backend';
 import { useIntl } from 'react-intl';
 import { useLocation } from 'react-router-dom';
 import { styled } from 'styled-components';
 
+import { COLLECTION_TYPES } from '../../../../../constants/collections';
 import { ItemTypes } from '../../../../../constants/dragAndDrop';
 import { useDocumentContext } from '../../../../../hooks/useDocumentContext';
 import { useDragAndDrop, type UseDragAndDropOptions } from '../../../../../hooks/useDragAndDrop';
 import { usePrev } from '../../../../../hooks/usePrev';
 import { getIn } from '../../../../../utils/objects';
 import { getTranslation } from '../../../../../utils/translations';
-import { transformDocument } from '../../../utils/data';
+import { type AnyData, transformDocument } from '../../../utils/data';
 import { createDefaultForm } from '../../../utils/forms';
 import { ResponsiveGridItem, ResponsiveGridRoot } from '../../FormLayout';
 import { ComponentProvider, useComponent } from '../ComponentContext';
 
+import { AddComponentMenuContent } from './AddComponentMenu';
+import { ComponentCopyModal } from './ComponentCopyModal';
+import { useCopiedComponents } from './CopiedComponents';
 import { Initializer } from './Initializer';
 
 import type { ComponentInputProps } from './Input';
 import type { Schema } from '@strapi/types';
 
+const DEFAULT_MAIN_FIELD: NonNullable<ComponentProps['mainField']> = {
+  name: 'id',
+  type: 'integer',
+};
+
 /* -------------------------------------------------------------------------------------------------
  * RepeatableComponent
  * -----------------------------------------------------------------------------------------------*/
 
-type RepeatableComponentProps = Omit<ComponentInputProps, 'required' | 'label'>;
+type RepeatableComponentProps = Omit<ComponentInputProps, 'required'>;
 
 const RepeatableComponent = ({
   attribute,
   disabled,
+  label,
   name,
   mainField,
   children,
@@ -51,11 +63,12 @@ const RepeatableComponent = ({
   const { formatMessage } = useIntl();
   const { search: searchString } = useLocation();
   const search = React.useMemo(() => new URLSearchParams(searchString), [searchString]);
-  const { currentDocument } = useDocumentContext('RepeatableComponent');
+  const { currentDocument, currentDocumentMeta } = useDocumentContext('RepeatableComponent');
   const components = currentDocument.components;
+  const canCopyFromExisting = currentDocumentMeta.collectionType === COLLECTION_TYPES;
 
   const {
-    value = [],
+    value: rawValue,
     error,
     rawError,
   } = useField<Schema.Attribute.ComponentValue<`${string}.${string}`, true>>(name);
@@ -63,9 +76,13 @@ const RepeatableComponent = ({
   const moveFieldRow = useForm('RepeatableComponent', (state) => state.moveFieldRow);
   const removeFieldRow = useForm('RepeatableComponent', (state) => state.removeFieldRow);
   const { max = Infinity } = attribute;
+  const value = React.useMemo(() => (Array.isArray(rawValue) ? rawValue : []), [rawValue]);
 
   const [collapseToOpen, setCollapseToOpen] = React.useState<string>('');
   const [liveText, setLiveText] = React.useState('');
+  const [isCopyModalOpen, setIsCopyModalOpen] = React.useState(false);
+  // The entries copied from another entry are flagged until the form is saved.
+  const { isCopied, insertCopies } = useCopiedComponents(name);
 
   React.useEffect(() => {
     const hasNestedErrors = rawError && Array.isArray(rawError) && rawError.length > 0;
@@ -108,7 +125,11 @@ const RepeatableComponent = ({
       if (getIn(value, path, undefined) !== undefined) {
         const [subpath] = path.split('.');
 
-        return getIn(value, subpath, undefined)?.__temp_key__;
+        return getIn<
+          Schema.Attribute.ComponentValue<`${string}.${string}`, true>[number] & {
+            __temp_key__?: string;
+          }
+        >(value, subpath, undefined)?.__temp_key__;
       }
     }
 
@@ -118,13 +139,25 @@ const RepeatableComponent = ({
   const prevValue = usePrev(value);
 
   React.useEffect(() => {
-    /**
-     * When we add a new item to the array, we want to open the collapse.
-     */
     if (prevValue && prevValue.length < value.length) {
+      const prevKeys = new Set(prevValue.map((item) => item.__temp_key__));
+      const newKeys = value
+        .filter((item) => !prevKeys.has(item.__temp_key__))
+        .map((item) => item.__temp_key__);
+
+      /**
+       * Copied entries come in filled: they stay collapsed.
+       */
+      if (newKeys.length > 0 && newKeys.every(isCopied)) {
+        return;
+      }
+
+      /**
+       * When we add a new item to the array, we want to open the collapse.
+       */
       setCollapseToOpen(value[value.length - 1].__temp_key__);
     }
-  }, [value, prevValue]);
+  }, [value, prevValue, isCopied]);
 
   React.useEffect(() => {
     if (typeof componentTmpKeyWithFocussedField === 'string') {
@@ -132,8 +165,18 @@ const RepeatableComponent = ({
     }
   }, [componentTmpKeyWithFocussedField]);
 
-  const toggleCollapses = () => {
+  const toggleCollapses = React.useCallback(() => {
     setCollapseToOpen('');
+  }, []);
+
+  const notifyMaximumReached = () => {
+    toggleNotification({
+      type: 'info',
+      message: formatMessage({
+        id: getTranslation('components.notification.info.maximum-requirement'),
+        defaultMessage: 'You have already reached the maximum number of fields',
+      }),
+    });
   };
 
   const handleClick = () => {
@@ -145,88 +188,151 @@ const RepeatableComponent = ({
       addFieldRow(name, data);
       // setCollapseToOpen(nextTempKey);
     } else if (value.length >= max) {
-      toggleNotification({
-        type: 'info',
-        message: formatMessage({
-          id: getTranslation('components.notification.info.maximum-requirement'),
-        }),
-      });
+      notifyMaximumReached();
     }
   };
 
-  const handleMoveComponentField: ComponentProps['onMoveItem'] = (newIndex, currentIndex) => {
-    setLiveText(
-      formatMessage(
-        {
-          id: getTranslation('dnd.reorder'),
-          defaultMessage: '{item}, moved. New position in list: {position}.',
-        },
-        {
-          item: `${name}.${currentIndex}`,
-          position: getItemPos(newIndex),
-        }
-      )
-    );
+  /**
+   * Like adding an empty entry, copying into a full field is refused right away rather than
+   * opening a modal where nothing can be inserted.
+   */
+  const handleCopyClick = () => {
+    if (value.length >= max) {
+      notifyMaximumReached();
 
-    moveFieldRow(name, currentIndex, newIndex);
+      return;
+    }
+
+    setIsCopyModalOpen(true);
   };
+
+  const handleCopyComponents = (items: AnyData[]) => {
+    // The modal doesn't let more items than there's room for be selected, this is a safety net.
+    if (value.length + items.length > max) {
+      notifyMaximumReached();
+
+      return false;
+    }
+
+    insertCopies(items);
+
+    return true;
+  };
+
+  const handleMoveComponentField = React.useCallback(
+    (newIndex: number, currentIndex: number) => {
+      setLiveText(
+        formatMessage(
+          {
+            id: getTranslation('dnd.reorder'),
+            defaultMessage: '{item}, moved. New position in list: {position}.',
+          },
+          {
+            item: `${name}.${currentIndex}`,
+            position: `${newIndex + 1} of ${value.length}`,
+          }
+        )
+      );
+
+      moveFieldRow(name, currentIndex, newIndex);
+    },
+    [formatMessage, moveFieldRow, name, value.length]
+  );
 
   const handleValueChange = (key: string) => {
     setCollapseToOpen(key);
   };
 
-  const getItemPos = (index: number) => `${index + 1} of ${value.length}`;
+  const handleCancel = React.useCallback(
+    (index: number) => {
+      setLiveText(
+        formatMessage(
+          {
+            id: getTranslation('dnd.cancel-item'),
+            defaultMessage: '{item}, dropped. Re-order cancelled.',
+          },
+          {
+            item: `${name}.${index}`,
+          }
+        )
+      );
+    },
+    [formatMessage, name]
+  );
 
-  const handleCancel = (index: number) => {
-    setLiveText(
-      formatMessage(
-        {
-          id: getTranslation('dnd.cancel-item'),
-          defaultMessage: '{item}, dropped. Re-order cancelled.',
-        },
-        {
-          item: `${name}.${index}`,
-        }
-      )
-    );
-  };
+  const handleGrabItem = React.useCallback(
+    (index: number) => {
+      setLiveText(
+        formatMessage(
+          {
+            id: getTranslation('dnd.grab-item'),
+            defaultMessage: `{item}, grabbed. Current position in list: {position}. Press up and down arrow to change position, Spacebar to drop, Escape to cancel.`,
+          },
+          {
+            item: `${name}.${index}`,
+            position: `${index + 1} of ${value.length}`,
+          }
+        )
+      );
+    },
+    [formatMessage, name, value.length]
+  );
 
-  const handleGrabItem = (index: number) => {
-    setLiveText(
-      formatMessage(
-        {
-          id: getTranslation('dnd.grab-item'),
-          defaultMessage: `{item}, grabbed. Current position in list: {position}. Press up and down arrow to change position, Spacebar to drop, Escape to cancel.`,
-        },
-        {
-          item: `${name}.${index}`,
-          position: getItemPos(index),
-        }
-      )
-    );
-  };
+  const handleDropItem = React.useCallback(
+    (index: number) => {
+      setLiveText(
+        formatMessage(
+          {
+            id: getTranslation('dnd.drop-item'),
+            defaultMessage: `{item}, dropped. Final position in list: {position}.`,
+          },
+          {
+            item: `${name}.${index}`,
+            position: `${index + 1} of ${value.length}`,
+          }
+        )
+      );
+    },
+    [formatMessage, name, value.length]
+  );
 
-  const handleDropItem = (index: number) => {
-    setLiveText(
-      formatMessage(
-        {
-          id: getTranslation('dnd.drop-item'),
-          defaultMessage: `{item}, dropped. Final position in list: {position}.`,
-        },
-        {
-          item: `${name}.${index}`,
-          position: getItemPos(index),
-        }
-      )
-    );
-  };
+  const handleDeleteComponent = React.useCallback(
+    (index: number) => {
+      removeFieldRow(name, index);
+      toggleCollapses();
+    },
+    [name, removeFieldRow, toggleCollapses]
+  );
 
   const ariaDescriptionId = React.useId();
 
   const level = useComponent('RepeatableComponent', (state) => state.level);
 
+  const copyModal = isCopyModalOpen && (
+    <ComponentCopyModal
+      componentUid={attribute.component}
+      fieldLabel={label}
+      maxSelection={max - value.length}
+      mode="component"
+      onClose={() => setIsCopyModalOpen(false)}
+      onInsert={handleCopyComponents}
+      selection="multiple"
+      sourceFieldName={name}
+    />
+  );
+
   if (value.length === 0) {
-    return <Initializer disabled={disabled} name={name} onClick={handleClick} />;
+    return (
+      <>
+        <Initializer
+          disabled={disabled}
+          name={name}
+          onClick={handleClick}
+          onCopyClick={canCopyFromExisting ? handleCopyClick : undefined}
+        />
+        {copyModal}
+      </>
+    );
   }
 
   return (
@@ -244,8 +350,11 @@ const RepeatableComponent = ({
         onValueChange={handleValueChange}
         aria-describedby={ariaDescriptionId}
       >
-        {value.map(({ __temp_key__: key, id }, index) => {
+        {value.map((componentValue, index) => {
+          const key = componentValue.__temp_key__;
+          const id = componentValue.id;
           const nameWithIndex = `${name}.${index}`;
+
           return (
             <ComponentProvider
               key={key}
@@ -255,72 +364,51 @@ const RepeatableComponent = ({
               level={level + 1}
               type="repeatable"
             >
-              <Component
+              <MemoizedComponent
                 disabled={disabled}
                 name={nameWithIndex}
-                attribute={attribute}
+                attributeComponent={attribute.component}
                 index={index}
                 mainField={mainField}
                 onMoveItem={handleMoveComponentField}
-                onDeleteComponent={() => {
-                  removeFieldRow(name, index);
-                  toggleCollapses();
-                }}
+                onDeleteComponent={handleDeleteComponent}
                 toggleCollapses={toggleCollapses}
                 onCancel={handleCancel}
                 onDropItem={handleDropItem}
                 onGrabItem={handleGrabItem}
                 __temp_key__={key}
-              >
-                {layout.map((row, index) => {
-                  return (
-                    <ResponsiveGridRoot gap={4} key={index}>
-                      {row.map(({ size, ...field }) => {
-                        /**
-                         * Layouts are built from schemas so they don't understand the complete
-                         * schema tree, for components we append the parent name to the field name
-                         * because this is the structure for the data & permissions also understand
-                         * the nesting involved.
-                         */
-                        const completeFieldName = `${nameWithIndex}.${field.name}`;
-
-                        const translatedLabel = formatMessage({
-                          id: `content-manager.components.${attribute.component}.${field.name}`,
-                          defaultMessage: field.label,
-                        });
-
-                        return (
-                          <ResponsiveGridItem
-                            col={size}
-                            key={completeFieldName}
-                            s={12}
-                            xs={12}
-                            direction="column"
-                            alignItems="stretch"
-                          >
-                            {children({
-                              ...field,
-                              label: translatedLabel,
-                              name: completeFieldName,
-                              document: currentDocument,
-                            })}
-                          </ResponsiveGridItem>
-                        );
-                      })}
-                    </ResponsiveGridRoot>
-                  );
-                })}
-              </Component>
+                totalLength={value.length}
+                layout={layout}
+                renderField={children}
+                isCopied={isCopied(key)}
+              />
             </ComponentProvider>
           );
         })}
-        <TextButtonCustom disabled={disabled} onClick={handleClick} startIcon={<Plus />}>
-          {formatMessage({
-            id: getTranslation('containers.EditView.add.new-entry'),
-            defaultMessage: 'Add an entry',
-          })}
-        </TextButtonCustom>
+        {canCopyFromExisting ? (
+          <Menu.Root>
+            <AddEntryMenuTrigger disabled={disabled} endIcon={null} startIcon={<Plus />}>
+              {formatMessage({
+                id: getTranslation('containers.EditView.add.new-entry'),
+                defaultMessage: 'Add an entry',
+              })}
+            </AddEntryMenuTrigger>
+            <AddComponentMenuContent
+              kind="entry"
+              onAddEmpty={handleClick}
+              onCopy={handleCopyClick}
+            />
+          </Menu.Root>
+        ) : (
+          <TextButtonCustom disabled={disabled} onClick={handleClick} startIcon={<Plus />}>
+            {formatMessage({
+              id: getTranslation('containers.EditView.add.new-entry'),
+              defaultMessage: 'Add an entry',
+            })}
+          </TextButtonCustom>
+        )}
       </AccordionRoot>
+      {copyModal}
     </Box>
   );
 };
@@ -357,42 +445,156 @@ const TextButtonCustom = styled(TextButton)`
   }
 `;
 
+/**
+ * Same look as `TextButtonCustom`, as the trigger of the menu offering to add an empty entry or
+ * to copy existing content.
+ */
+const AddEntryMenuTrigger = styled(Menu.Trigger)`
+  && {
+    width: 100%;
+    height: auto;
+    justify-content: center;
+    border: 0;
+    border-top: 1px solid ${({ theme }) => theme.colors.neutral200};
+    border-radius: 0;
+    background: transparent;
+    color: ${({ theme }) => theme.colors.primary600};
+    padding-inline: ${(props) => props.theme.spaces[6]};
+    padding-block: ${(props) => props.theme.spaces[3]};
+  }
+
+  &&:not([disabled]):hover,
+  &&[data-state='open'] {
+    background-color: ${(props) => props.theme.colors.primary100};
+  }
+
+  &&[disabled] {
+    color: ${({ theme }) => theme.colors.neutral600};
+  }
+
+  && span {
+    font-weight: 600;
+    font-size: 1.4rem;
+    line-height: 2.4rem;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: background-color 120ms ${(props) => props.theme.motion.easings.easeOutQuad};
+  }
+`;
+
+interface RepeatableComponentFieldsProps extends Pick<
+  RepeatableComponentProps,
+  'children' | 'layout' | 'disabled'
+> {
+  attributeComponent: string;
+  nameWithIndex: string;
+}
+
+const RepeatableComponentFields = React.memo(
+  ({
+    attributeComponent,
+    children,
+    layout,
+    nameWithIndex,
+    disabled,
+  }: RepeatableComponentFieldsProps) => {
+    const { formatMessage } = useIntl();
+
+    return (
+      <>
+        {layout.map((row) => {
+          return (
+            <ResponsiveGridRoot gap={4} key={row.map((field) => field.name).join('.')}>
+              {row.map(({ size, ...field }) => {
+                /**
+                 * Layouts are built from schemas so they don't understand the complete
+                 * schema tree, for components we append the parent name to the field name
+                 * because this is the structure for the data & permissions also understand
+                 * the nesting involved.
+                 */
+                const completeFieldName = `${nameWithIndex}.${field.name}`;
+
+                const translatedLabel = formatMessage({
+                  id: `content-manager.components.${attributeComponent}.${field.name}`,
+                  defaultMessage: field.label,
+                });
+
+                return (
+                  <ResponsiveGridItem
+                    col={size}
+                    key={completeFieldName}
+                    s={12}
+                    xs={12}
+                    direction="column"
+                    alignItems="stretch"
+                  >
+                    {children({
+                      ...field,
+                      disabled: field.disabled || disabled,
+                      size,
+                      label: translatedLabel,
+                      name: completeFieldName,
+                    })}
+                  </ResponsiveGridItem>
+                );
+              })}
+            </ResponsiveGridRoot>
+          );
+        })}
+      </>
+    );
+  }
+);
+
+RepeatableComponentFields.displayName = 'RepeatableComponentFields';
+
 /* -------------------------------------------------------------------------------------------------
  * Field
  * -----------------------------------------------------------------------------------------------*/
 
 interface ComponentProps
-  extends Pick<UseDragAndDropOptions, 'onGrabItem' | 'onDropItem' | 'onCancel' | 'onMoveItem'>,
-    Pick<RepeatableComponentProps, 'mainField'> {
-  attribute: Schema.Attribute.Component<`${string}.${string}`, boolean>;
+  extends
+    Pick<UseDragAndDropOptions, 'onGrabItem' | 'onDropItem' | 'onCancel' | 'onMoveItem'>,
+    Pick<RepeatableComponentProps, 'mainField' | 'layout'> {
+  attributeComponent: string;
   disabled?: boolean;
   index: number;
+  /**
+   * Whether the entry was copied from another entry and not saved yet.
+   */
+  isCopied?: boolean;
   name: string;
-  onDeleteComponent?: React.MouseEventHandler<HTMLButtonElement>;
+  onDeleteComponent?: (index: number) => void;
+  renderField: RepeatableComponentProps['children'];
   toggleCollapses: () => void;
-  children: React.ReactNode;
   __temp_key__: string;
+  totalLength: number;
 }
 
 const Component = ({
+  attributeComponent,
   disabled,
   index,
+  isCopied,
   name,
-  mainField = {
-    name: 'id',
-    type: 'integer',
-  },
-  children,
+  mainField = DEFAULT_MAIN_FIELD,
+  layout,
   onDeleteComponent,
+  renderField,
   toggleCollapses,
   __temp_key__,
+  totalLength,
+  onMoveItem,
   ...dragProps
 }: ComponentProps) => {
   const { formatMessage } = useIntl();
+  const isDesktop = useIsDesktop();
 
-  const displayValue = useForm('RepeatableComponent', (state) => {
-    return getIn(state.values, [...name.split('.'), mainField.name]);
+  const displayValue = useForm<string | undefined>('RepeatableComponent', (state) => {
+    return getIn<string>(state.values, [...name.split('.'), mainField.name]);
   });
+  const displayedValue = typeof displayValue === 'string' ? displayValue : '';
 
   const accordionRef = React.useRef<HTMLButtonElement>(null!);
 
@@ -410,12 +612,14 @@ const Component = ({
       index,
       item: {
         index,
-        displayedValue: displayValue,
+        id: __temp_key__,
+        displayedValue,
       },
       onStart() {
         // Close all collapses
         toggleCollapses();
       },
+      onMoveItem,
       ...dragProps,
     });
 
@@ -429,6 +633,12 @@ const Component = ({
     dropRef
   );
 
+  const canMoveUp = index > 0;
+  const canMoveDown = index < totalLength - 1;
+  const handleDeleteClick = () => {
+    onDeleteComponent?.(index);
+  };
+
   return (
     <>
       {isDragging ? (
@@ -438,10 +648,18 @@ const Component = ({
           <Accordion.Header>
             <Accordion.Trigger>{displayValue}</Accordion.Trigger>
             <Accordion.Actions>
+              {isCopied && (
+                <Badge variant="success" size="S">
+                  {formatMessage({
+                    id: getTranslation('components.Component.copied'),
+                    defaultMessage: 'Copied',
+                  })}
+                </Badge>
+              )}
               <IconButton
                 disabled={disabled}
                 variant="ghost"
-                onClick={onDeleteComponent}
+                onClick={handleDeleteClick}
                 label={formatMessage({
                   id: getTranslation('containers.Edit.delete'),
                   defaultMessage: 'Delete',
@@ -449,20 +667,62 @@ const Component = ({
               >
                 <Trash />
               </IconButton>
-              <IconButton
-                disabled={disabled}
-                ref={composedAccordionRefs}
-                variant="ghost"
-                onClick={(e) => e.stopPropagation()}
-                data-handler-id={handlerId}
-                label={formatMessage({
-                  id: getTranslation('components.DragHandle-label'),
-                  defaultMessage: 'Drag',
-                })}
-                onKeyDown={handleKeyDown}
-              >
-                <Drag />
-              </IconButton>
+              {isDesktop && (
+                <IconButton
+                  disabled={disabled}
+                  ref={composedAccordionRefs}
+                  variant="ghost"
+                  onClick={(e) => e.stopPropagation()}
+                  data-handler-id={handlerId}
+                  label={formatMessage({
+                    id: getTranslation('components.DragHandle-label'),
+                    defaultMessage: 'Drag',
+                  })}
+                  onKeyDown={handleKeyDown}
+                >
+                  <Drag />
+                </IconButton>
+              )}
+              {!isDesktop && (
+                <>
+                  {canMoveUp && (
+                    <IconButton
+                      disabled={disabled || !canMoveUp}
+                      variant="ghost"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onMoveItem) {
+                          onMoveItem(index - 1, index);
+                        }
+                      }}
+                      label={formatMessage({
+                        id: getTranslation('components.DynamicZone.move-up'),
+                        defaultMessage: 'Move up',
+                      })}
+                    >
+                      <ArrowUp />
+                    </IconButton>
+                  )}
+                  {canMoveDown && (
+                    <IconButton
+                      disabled={disabled || !canMoveDown}
+                      variant="ghost"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onMoveItem) {
+                          onMoveItem(index + 1, index);
+                        }
+                      }}
+                      label={formatMessage({
+                        id: getTranslation('components.DynamicZone.move-down'),
+                        defaultMessage: 'Move down',
+                      })}
+                    >
+                      <ArrowDown />
+                    </IconButton>
+                  )}
+                </>
+              )}
             </Accordion.Actions>
           </Accordion.Header>
           <Accordion.Content>
@@ -470,10 +730,17 @@ const Component = ({
               direction="column"
               alignItems="stretch"
               background="neutral100"
-              padding={6}
-              gap={6}
+              padding={{ initial: 4, medium: 6 }}
+              gap={{ initial: 3, medium: 4 }}
             >
-              {children}
+              <RepeatableComponentFields
+                attributeComponent={attributeComponent}
+                layout={layout}
+                nameWithIndex={name}
+                disabled={disabled}
+              >
+                {renderField}
+              </RepeatableComponentFields>
             </Flex>
           </Accordion.Content>
         </Accordion.Item>
@@ -492,5 +759,8 @@ const StyledSpan = styled<BoxComponent<'span'>>(Box)`
   outline-offset: -1px;
 `;
 
-export { RepeatableComponent };
+const MemoizedComponent = React.memo(Component);
+const MemoizedRepeatableComponent = React.memo(RepeatableComponent);
+
+export { MemoizedRepeatableComponent as RepeatableComponent };
 export type { RepeatableComponentProps };

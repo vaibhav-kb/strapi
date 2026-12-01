@@ -1,10 +1,11 @@
-import { defaultTo } from 'lodash/fp';
+import { defaultTo } from 'lodash';
 import { add } from 'date-fns';
 
 import type { Core } from '@strapi/types';
 
 import { getWeeklyCronScheduleAt } from '../utils/cron';
 import { FOLDER_MODEL_UID, FILE_MODEL_UID } from '../constants';
+import { getService } from '../utils';
 
 type MetricStoreValue = {
   lastWeeklyUpdate?: number;
@@ -15,7 +16,7 @@ const ONE_WEEK = 7 * 24 * 60 * 60 * 1000;
 
 const getMetricsStoreValue = async (): Promise<MetricStoreValue> => {
   const value = await strapi.store.get({ type: 'plugin', name: 'upload', key: 'metrics' });
-  return defaultTo({}, value) as MetricStoreValue;
+  return defaultTo(value, {}) as MetricStoreValue;
 };
 const setMetricsStoreValue = (value: MetricStoreValue) =>
   strapi.store.set({ type: 'plugin', name: 'upload', key: 'metrics', value });
@@ -101,7 +102,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
 
   async sendMetrics() {
     const metrics = await this.computeMetrics();
-    strapi.telemetry.send('didSendUploadPropertiesOnceAWeek', {
+    await getService('metrics').trackUsage('didSendUploadPropertiesOnceAWeek', {
       groupProperties: { metrics },
     });
 

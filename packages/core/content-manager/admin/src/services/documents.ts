@@ -23,6 +23,7 @@ import type {
   Unpublish,
   Update,
 } from '../../../shared/contracts/collection-types';
+import type { MoveDocument } from '../../../shared/contracts/custom-order';
 
 const documentApi = contentManagerApi.injectEndpoints({
   overrideExisting: true,
@@ -45,7 +46,12 @@ const documentApi = contentManagerApi.injectEndpoints({
           return [];
         }
 
-        return [{ type: 'Document', id: `${model}_LIST` }, 'RecentDocumentList'];
+        return [
+          { type: 'Document', id: `${model}_LIST` },
+          'RecentDocumentList',
+          'CountDocuments',
+          'UpcomingReleasesList',
+        ];
       },
     }),
     cloneDocument: builder.mutation<
@@ -67,6 +73,8 @@ const documentApi = contentManagerApi.injectEndpoints({
         { type: 'Document', id: `${model}_LIST` },
         { type: 'UidAvailability', id: model },
         'RecentDocumentList',
+        'CountDocuments',
+        'UpcomingReleasesList',
       ],
     }),
     /**
@@ -93,6 +101,8 @@ const documentApi = contentManagerApi.injectEndpoints({
         'Relations',
         { type: 'UidAvailability', id: model },
         'RecentDocumentList',
+        'CountDocuments',
+        'UpcomingReleasesList',
       ],
       transformResponse: (response: Create.Response, meta, arg): Create.Response => {
         /**
@@ -130,9 +140,16 @@ const documentApi = contentManagerApi.injectEndpoints({
           params,
         },
       }),
-      invalidatesTags: (_result, _error, { collectionType, model }) => [
+      invalidatesTags: (_result, _error, { collectionType, model, documentId }) => [
         { type: 'Document', id: collectionType !== SINGLE_TYPES ? `${model}_LIST` : model },
+        {
+          type: 'Document',
+          id: collectionType !== SINGLE_TYPES ? `${model}_${documentId}` : model,
+        },
+        { type: 'Document', id: `${model}_ALL_ITEMS` },
         'RecentDocumentList',
+        'CountDocuments',
+        'UpcomingReleasesList',
       ],
     }),
     deleteManyDocuments: builder.mutation<
@@ -150,6 +167,8 @@ const documentApi = contentManagerApi.injectEndpoints({
       invalidatesTags: (_res, _error, { model }) => [
         { type: 'Document', id: `${model}_LIST` },
         'RecentDocumentList',
+        'CountDocuments',
+        'UpcomingReleasesList',
       ],
     }),
     discardDocument: builder.mutation<
@@ -158,14 +177,15 @@ const documentApi = contentManagerApi.injectEndpoints({
         Partial<Pick<Discard.Params, 'documentId'>> & {
           collectionType: string;
           params?: Find.Request['query'] & {
-            [key: string]: any;
+            [key: string]: unknown;
           };
         }
     >({
       query: ({ collectionType, model, documentId, params }) => ({
-        url: documentId
-          ? `/content-manager/${collectionType}/${model}/${documentId}/actions/discard`
-          : `/content-manager/${collectionType}/${model}/actions/discard`,
+        url:
+          documentId && collectionType !== SINGLE_TYPES
+            ? `/content-manager/${collectionType}/${model}/${documentId}/actions/discard`
+            : `/content-manager/${collectionType}/${model}/actions/discard`,
         method: 'POST',
         config: {
           params,
@@ -181,6 +201,8 @@ const documentApi = contentManagerApi.injectEndpoints({
           'Relations',
           { type: 'UidAvailability', id: model },
           'RecentDocumentList',
+          'CountDocuments',
+          'UpcomingReleasesList',
         ];
       },
     }),
@@ -192,7 +214,7 @@ const documentApi = contentManagerApi.injectEndpoints({
       Find.Response,
       Find.Params & {
         params?: Find.Request['query'] & {
-          [key: string]: any;
+          [key: string]: unknown;
         };
       }
     >({
@@ -214,6 +236,28 @@ const documentApi = contentManagerApi.injectEndpoints({
         ];
       },
     }),
+    /**
+     * Places a document right before or after another one in the custom order
+     * of its collection type.
+     */
+    moveDocument: builder.mutation<
+      MoveDocument.Response,
+      MoveDocument.Params & {
+        body: MoveDocument.Request['body'];
+        params?: MoveDocument.Request['query'];
+      }
+    >({
+      query: ({ model, id, body, params }) => ({
+        url: `/content-manager/collection-types/${model}/${id}/actions/move`,
+        method: 'POST',
+        data: body,
+        config: {
+          params,
+        },
+      }),
+      invalidatesTags: (_result, error, { model }) =>
+        error ? [] : [{ type: 'Document', id: `${model}_LIST` }],
+    }),
     getDraftRelationCount: builder.query<
       CountDraftRelations.Response,
       {
@@ -227,14 +271,45 @@ const documentApi = contentManagerApi.injectEndpoints({
       }
     >({
       query: ({ collectionType, model, documentId, params }) => ({
-        url: documentId
-          ? `/content-manager/${collectionType}/${model}/${documentId}/actions/countDraftRelations`
-          : `/content-manager/${collectionType}/${model}/actions/countDraftRelations`,
+        url:
+          documentId && collectionType !== SINGLE_TYPES
+            ? `/content-manager/${collectionType}/${model}/${documentId}/actions/countDraftRelations`
+            : `/content-manager/${collectionType}/${model}/actions/countDraftRelations`,
         method: 'GET',
         config: {
           params,
         },
       }),
+    }),
+    /**
+     * Fetches multiple documents with deep populate in a single request for bulk publish validation.
+     */
+    getDocumentsForValidation: builder.query<
+      Find.Response['results'],
+      {
+        model: string;
+        documentIds: string[];
+        locale?: string;
+        sort?: string;
+      }
+    >({
+      query: ({ model, documentIds, locale, sort }) => ({
+        url: `/content-manager/collection-types/${model}/actions/bulkFindForValidation`,
+        method: 'POST',
+        data: { documentIds, locale, sort },
+      }),
+      transformResponse: (response: { results: Find.Response['results'] }) =>
+        response?.results ?? [],
+      providesTags: (result, _error, { model }) =>
+        result
+          ? [
+              ...result.map((doc) => ({
+                type: 'Document' as const,
+                id: `${model}_${doc.documentId}`,
+              })),
+              { type: 'Document', id: `${model}_LIST` },
+            ]
+          : [],
     }),
     getDocument: builder.query<
       FindOne.Response,
@@ -252,7 +327,9 @@ const documentApi = contentManagerApi.injectEndpoints({
         baseQuery
       ) => {
         const res = await baseQuery({
-          url: `/content-manager/${collectionType}/${model}${documentId ? `/${documentId}` : ''}`,
+          url: `/content-manager/${collectionType}/${model}${
+            documentId && collectionType !== SINGLE_TYPES ? `/${documentId}` : ''
+          }`,
           method: 'GET',
           config: {
             params,
@@ -316,9 +393,10 @@ const documentApi = contentManagerApi.injectEndpoints({
         }
     >({
       query: ({ collectionType, model, documentId, params, data }) => ({
-        url: documentId
-          ? `/content-manager/${collectionType}/${model}/${documentId}/actions/publish`
-          : `/content-manager/${collectionType}/${model}/actions/publish`,
+        url:
+          documentId && collectionType !== SINGLE_TYPES
+            ? `/content-manager/${collectionType}/${model}/${documentId}/actions/publish`
+            : `/content-manager/${collectionType}/${model}/actions/publish`,
         method: 'POST',
         data,
         config: {
@@ -334,6 +412,12 @@ const documentApi = contentManagerApi.injectEndpoints({
           { type: 'Document', id: `${model}_LIST` },
           'Relations',
           'RecentDocumentList',
+          'CountDocuments',
+          'UpcomingReleasesList',
+          {
+            type: 'AILocalizationJobs',
+            id: collectionType !== SINGLE_TYPES ? `${model}_${documentId}` : model,
+          },
         ];
       },
     }),
@@ -349,8 +433,14 @@ const documentApi = contentManagerApi.injectEndpoints({
           params,
         },
       }),
-      invalidatesTags: (_res, _error, { model, documentIds }) =>
-        documentIds.map((id) => ({ type: 'Document', id: `${model}_${id}` })),
+      invalidatesTags: (_res, _error, { model, documentIds }) => {
+        return [
+          ...documentIds.map((id) => ({ type: 'Document' as const, id: `${model}_${id}` })),
+          'RecentDocumentList',
+          'CountDocuments',
+          'UpcomingReleasesList',
+        ];
+      },
     }),
     updateDocument: builder.mutation<
       Update.Response,
@@ -362,7 +452,9 @@ const documentApi = contentManagerApi.injectEndpoints({
         }
     >({
       query: ({ collectionType, model, documentId, data, params }) => ({
-        url: `/content-manager/${collectionType}/${model}${documentId ? `/${documentId}` : ''}`,
+        url: `/content-manager/${collectionType}/${model}${
+          documentId && collectionType !== SINGLE_TYPES ? `/${documentId}` : ''
+        }`,
         method: 'PUT',
         data,
         config: {
@@ -378,22 +470,38 @@ const documentApi = contentManagerApi.injectEndpoints({
           'Relations',
           { type: 'UidAvailability', id: model },
           'RecentDocumentList',
-          'RecentDocumentList',
+          'CountDocuments',
+          'UpcomingReleasesList',
+          {
+            type: 'AILocalizationJobs',
+            id: collectionType !== SINGLE_TYPES ? `${model}_${documentId}` : model,
+          },
         ];
       },
       async onQueryStarted({ data, ...patch }, { dispatch, queryFulfilled }) {
-        // Optimistically update the cache with the new data
-        const patchResult = dispatch(
+        try {
+          await queryFulfilled;
+        } catch {
+          /**
+           * Leave the cache on the saved document. The edit view derives the form's
+           * initial values from this cache and `Form` copies any change into the form
+           * state, so patching before the request (and undoing on failure) makes the
+           * form treat the optimistic values as the new initial values. A failed save
+           * then resets every unsaved change. See #28167.
+           */
+          return;
+        }
+
+        /**
+         * Patch after the server accepted the change. The invalidation refetch would
+         * eventually bring the same data, but doing it here keeps the edit view from
+         * flashing the previous document in the meantime.
+         */
+        dispatch(
           documentApi.util.updateQueryData('getDocument', patch, (draft) => {
             Object.assign(draft.data, data);
           })
         );
-        try {
-          await queryFulfilled;
-        } catch {
-          // Rollback the optimistic update if there's an error
-          patchResult.undo();
-        }
       },
       transformResponse: (response: Update.Response, meta, arg): Update.Response => {
         /**
@@ -424,9 +532,10 @@ const documentApi = contentManagerApi.injectEndpoints({
         }
     >({
       query: ({ collectionType, model, documentId, params, data }) => ({
-        url: documentId
-          ? `/content-manager/${collectionType}/${model}/${documentId}/actions/unpublish`
-          : `/content-manager/${collectionType}/${model}/actions/unpublish`,
+        url:
+          documentId && collectionType !== SINGLE_TYPES
+            ? `/content-manager/${collectionType}/${model}/${documentId}/actions/unpublish`
+            : `/content-manager/${collectionType}/${model}/actions/unpublish`,
         method: 'POST',
         data,
         config: {
@@ -440,6 +549,8 @@ const documentApi = contentManagerApi.injectEndpoints({
             id: collectionType !== SINGLE_TYPES ? `${model}_${documentId}` : model,
           },
           'RecentDocumentList',
+          'CountDocuments',
+          'UpcomingReleasesList',
         ];
       },
     }),
@@ -461,6 +572,30 @@ const documentApi = contentManagerApi.injectEndpoints({
       invalidatesTags: (_res, _error, { model, documentIds }) => [
         ...documentIds.map((id) => ({ type: 'Document' as const, id: `${model}_${id}` })),
         'RecentDocumentList',
+        'CountDocuments',
+        'UpcomingReleasesList',
+      ],
+    }),
+    /**
+     * Used by field-lock on the create view, where document metadata (and
+     * `meta.defaultLocale`) is not fetched. Same payload as the i18n plugin's
+     * locales list — a separate slice so content-manager does not import `@strapi/i18n`.
+     */
+    getI18nLocales: builder.query<
+      Array<{ id: number | string; code: string; isDefault: boolean }>,
+      void
+    >({
+      query: () => '/i18n/locales',
+      // Match the i18n locales query. Settings invalidates each locale id when the
+      // default locale changes, not only the LIST tag, so create-view lock stays in sync.
+      providesTags: (res) => [
+        { type: 'Locale', id: 'LIST' },
+        ...(Array.isArray(res)
+          ? res.map((locale) => ({
+              type: 'Locale' as const,
+              id: locale.id,
+            }))
+          : []),
       ],
     }),
   }),
@@ -474,10 +609,15 @@ const {
   useDeleteManyDocumentsMutation,
   useDiscardDocumentMutation,
   useGetAllDocumentsQuery,
+  useLazyGetAllDocumentsQuery,
+  useGetDocumentsForValidationQuery,
   useLazyGetDocumentQuery,
   useGetDocumentQuery,
+  useGetDraftRelationCountQuery,
+  useGetI18nLocalesQuery,
   useLazyGetDraftRelationCountQuery,
   useGetManyDraftRelationCountQuery,
+  useMoveDocumentMutation,
   usePublishDocumentMutation,
   usePublishManyDocumentsMutation,
   useUpdateDocumentMutation,
@@ -493,10 +633,15 @@ export {
   useDeleteManyDocumentsMutation,
   useDiscardDocumentMutation,
   useGetAllDocumentsQuery,
+  useLazyGetAllDocumentsQuery,
+  useGetDocumentsForValidationQuery,
   useLazyGetDocumentQuery,
   useGetDocumentQuery,
-  useLazyGetDraftRelationCountQuery as useGetDraftRelationCountQuery,
+  useGetDraftRelationCountQuery,
+  useGetI18nLocalesQuery,
+  useLazyGetDraftRelationCountQuery,
   useGetManyDraftRelationCountQuery,
+  useMoveDocumentMutation,
   usePublishDocumentMutation,
   usePublishManyDocumentsMutation,
   useUpdateDocumentMutation,

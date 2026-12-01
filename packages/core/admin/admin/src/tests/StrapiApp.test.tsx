@@ -1,6 +1,7 @@
 import { render, waitFor } from '@testing-library/react';
 
 import { StrapiApp } from '../StrapiApp';
+import { getFetchClient } from '../utils/getFetchClient';
 
 describe('ADMIN | new StrapiApp', () => {
   it('should render the app without plugins', async () => {
@@ -168,6 +169,50 @@ describe('ADMIN | new StrapiApp', () => {
       ]);
     });
 
+    it('should add an array of links via addSettingsLink to the global section', () => {
+      const app = new StrapiApp();
+      const links = [
+        {
+          Component: jest.fn(),
+          to: 'bar',
+          id: 'bar',
+          intlLabel: { id: 'bar', defaultMessage: 'bar' },
+          permissions: [],
+        },
+        {
+          Component: jest.fn(),
+          to: 'baz',
+          id: 'baz',
+          intlLabel: { id: 'baz', defaultMessage: 'baz' },
+          permissions: [],
+        },
+      ];
+
+      app.addSettingsLink('global', links);
+
+      expect(app.router.settings.global.links).toHaveLength(2);
+      expect(app.router.settings.global.links).toEqual([
+        {
+          id: 'bar',
+          intlLabel: {
+            defaultMessage: 'bar',
+            id: 'bar',
+          },
+          permissions: [],
+          to: 'bar',
+        },
+        {
+          id: 'baz',
+          intlLabel: {
+            defaultMessage: 'baz',
+            id: 'baz',
+          },
+          permissions: [],
+          to: 'baz',
+        },
+      ]);
+    });
+
     it('should warn if a user supplies an absolute link', () => {
       const originalWarn = console.warn;
       const consoleSpy = jest.fn();
@@ -216,7 +261,7 @@ describe('ADMIN | new StrapiApp', () => {
 
       expect(consoleSpy.mock.calls).toHaveLength(1);
       expect(consoleSpy.mock.calls[0][0]).toBe(
-        '[bar]: [deprecated] addSettingsLink() was called with an async Component from the plugin "bar". This will be removed in the future. Please use: `Component: () => import(path)` ensuring you return a default export instead.'
+        '[bar]: [deprecated] addSettingsLink() was called with an async Component from the plugin "bar". Component loaders should return a dynamic import with a default export shape, e.g. `Component: () => import(path).then((mod) => ({ default: mod.Component }))`. Async wrapper functions will stop being supported in a future version.'
       );
 
       console.warn = originalWarn;
@@ -433,6 +478,39 @@ describe('ADMIN | new StrapiApp', () => {
     });
   });
 
+  describe('Request headers api', () => {
+    const originalFetch = window.fetch;
+    let removeHeaders: (() => void) | undefined;
+
+    afterEach(() => {
+      removeHeaders?.();
+      window.fetch = originalFetch;
+      window.localStorage.removeItem('jwtToken');
+    });
+
+    it('adds the headers a plugin registers to admin requests', async () => {
+      window.fetch = jest.fn().mockResolvedValue({ status: 200, ok: true, json: async () => ({}) });
+      const app = new StrapiApp({
+        appPlugins: {
+          spaces: {
+            register(strapiApp) {
+              removeHeaders = strapiApp.unstable_addRequestHeaders(() => ({
+                'x-strapi-space': 'france',
+              }));
+            },
+          },
+        },
+      });
+
+      await app.register();
+      window.localStorage.setItem('jwtToken', JSON.stringify('token'));
+      await getFetchClient().get('/admin/users/me');
+
+      const sent: Headers = (window.fetch as jest.Mock).mock.calls[0][1].headers;
+      expect(sent.get('x-strapi-space')).toBe('france');
+    });
+  });
+
   describe('Menu api', () => {
     it('the menu should be defined', () => {
       const app = new StrapiApp();
@@ -465,6 +543,28 @@ describe('ADMIN | new StrapiApp', () => {
       });
       // Verify the icon function exists
       expect(typeof app.router.menu[0].icon).toBe('function');
+    });
+
+    it('addMenuLink should allow a menu-only link', () => {
+      const app = new StrapiApp();
+      const link = {
+        to: 'content-manager',
+        intlLabel: { id: 'content-manager.plugin.name', defaultMessage: 'Content Manager' },
+        permissions: [],
+        icon: jest.fn(),
+      };
+
+      app.addMenuLink(link);
+
+      expect(app.router.menu[0]).toEqual({
+        icon: expect.any(Function),
+        intlLabel: {
+          defaultMessage: 'Content Manager',
+          id: 'content-manager.plugin.name',
+        },
+        permissions: [],
+        to: 'content-manager',
+      });
     });
 
     it('should warn if a user supplies an absolute link', () => {
@@ -513,7 +613,7 @@ describe('ADMIN | new StrapiApp', () => {
 
       expect(consoleSpy.mock.calls).toHaveLength(1);
       expect(consoleSpy.mock.calls[0][0]).toBe(
-        '[bar]: [deprecated] addMenuLink() was called with an async Component from the plugin "bar". This will be removed in the future. Please use: `Component: () => import(path)` ensuring you return a default export instead.'
+        '[bar]: [deprecated] addMenuLink() was called with an async Component from the plugin "bar". Component loaders should return a dynamic import with a default export shape, e.g. `Component: () => import(path).then((mod) => ({ default: mod.Component }))`. Async wrapper functions will stop being supported in a future version.'
       );
 
       console.warn = originalWarn;
@@ -527,6 +627,18 @@ describe('ADMIN | new StrapiApp', () => {
       expect(app.configurations.locales).toEqual(['en', 'fr']);
     });
 
+    it('maps legacy Danish admin locale code dk to ISO 639-1 da', () => {
+      const app = new StrapiApp({ config: { locales: ['dk'] } });
+
+      expect(app.configurations.locales).toEqual(['en', 'da']);
+    });
+
+    it('deduplicates da when both dk and da are configured', () => {
+      const app = new StrapiApp({ config: { locales: ['dk', 'da'] } });
+
+      expect(app.configurations.locales).toEqual(['en', 'da']);
+    });
+
     it('should override the authLogo', () => {
       const app = new StrapiApp({ config: { auth: { logo: 'fr' } } });
 
@@ -537,12 +649,6 @@ describe('ADMIN | new StrapiApp', () => {
       const app = new StrapiApp({ config: { menu: { logo: 'fr' } } });
 
       expect(app.configurations.menuLogo).toBe('fr');
-    });
-
-    it('should override the favicon', () => {
-      const app = new StrapiApp({ config: { head: { favicon: 'fr' } } });
-
-      expect(app.configurations.head.favicon).toBe('fr');
     });
 
     it('should override the light theme', () => {
@@ -586,6 +692,49 @@ describe('ADMIN | new StrapiApp', () => {
       const app = new StrapiApp({ config: { notifications: { releases: false } } });
 
       expect(app.configurations.notifications.releases).toBeFalsy();
+    });
+  });
+
+  describe('loadTrads', () => {
+    it('loads legacy Danish translations from plugins using the unchanged registerTrads API', async () => {
+      const originalWarn = console.warn;
+      const consoleSpy = jest.fn();
+      console.warn = consoleSpy;
+
+      try {
+        const app = new StrapiApp({
+          config: { locales: ['da'] },
+          appPlugins: {
+            legacyPlugin: {
+              register: jest.fn(),
+              async registerTrads({ locales }: { locales: string[] }) {
+                return locales.map((locale) => {
+                  const data: Record<string, string> =
+                    locale === 'dk' ? { 'legacy.plugin.label': 'Legacy Danish' } : {};
+
+                  return { locale, data };
+                });
+              },
+            },
+          },
+        });
+
+        await app.loadTrads();
+
+        const translations = app.configurations.translations as Record<
+          string,
+          Record<string, string>
+        >;
+
+        expect(translations.da).toEqual(
+          expect.objectContaining({ 'legacy.plugin.label': 'Legacy Danish' })
+        );
+        expect(consoleSpy).toHaveBeenCalledWith(
+          '[deprecated] Admin locale "dk" is deprecated. Rename translation files to "da.json".'
+        );
+      } finally {
+        console.warn = originalWarn;
+      }
     });
   });
 });
